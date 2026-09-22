@@ -1,0 +1,238 @@
+/**
+ * 液态灵动岛 UI 开发套件  (LiquidIsland)
+ * 2026/9/22
+ *
+ * 以 ytbl 液态玻璃为渲染底座的灵动岛式悬浮菜单:
+ *   - 顶部挖孔处一个胶囊形玻璃 "岛", 点击后弹簧形变为一整块玻璃面板 (真·灵动岛式形变)
+ *   - 面板左侧竖排图标 Tab (玻璃指示器弹簧滑动), 右侧内容区
+ *   - 内容区组件: 玻璃卡片 / 开关行 / 滑块行 / 按钮 / 占位
+ *   - 三档质量 (每块 "捕获玻璃" = 一次 glCopyTexSubImage2D, 是主要开销):
+ *       High   全部玻璃都捕获帧缓冲 (折射身后内容)
+ *       Medium 岛/面板/指示器/开关滑块拇指 捕获; 卡片/行 不捕获 (只有底色+高光+内阴影)
+ *       Low    全部不捕获
+ *     Vulkan 后端 (ytbl 未初始化) 自动退化为平面绘制, 不会空白
+ *
+ * 依赖: Dear ImGui, OpenGL ES 3, C++17.  只需要编译 ytbl/ytbl.cpp 和 LiquidIsland/liquid_island.cpp
+ *
+ * 每帧调用顺序:
+ *   li::NewFrame();                      // ImGui::NewFrame() 之前
+ *   ImGui::NewFrame();
+ *   ImGui::Begin(全屏透明窗口);
+ *   if (li::BeginIsland("main", tabs, N)) {
+ *       li::Layout L = li::ContentLayout();
+ *       switch (li::GetIsland().tab) { ... 用 li::Card / ToggleRow / SliderRow ... }
+ *   }
+ *   li::EndIsland();
+ *   ImGui::End();
+ */
+#pragma once
+
+#include "ytbl/ytbl.h"
+#include <imgui.h>
+#include <imgui_internal.h>
+
+namespace li {
+
+enum class Quality { High = 0, Medium = 1, Low = 2 };
+
+// ---------------------------------------------------------------------------
+// 主题 (默认: 紫)
+// ---------------------------------------------------------------------------
+struct Theme {
+    // 强调色
+    ImU32 accent      = IM_COL32(139, 92, 246, 255);
+    ImU32 accentDeep  = IM_COL32( 88, 50, 180, 255);
+    ImU32 accentSoft  = IM_COL32(180, 148, 255, 255);
+    // 玻璃身后的 "极光" 光斑 (被玻璃折射 / 模糊, 是液态感的来源)
+    ImU32 aurora0     = IM_COL32(139, 92, 246, 255);
+    ImU32 aurora1     = IM_COL32( 70, 130, 255, 255);
+    ImU32 aurora2     = IM_COL32(236, 72, 153, 255);
+    float auroraAlpha = 0.60f;
+    float auroraSpeed = 0.35f;
+    // 文字
+    ImU32 textPrimary   = IM_COL32(235, 228, 255, 255);
+    ImU32 textSecondary = IM_COL32(150, 143, 182, 255);
+    ImU32 textMuted     = IM_COL32( 95,  90, 125, 255);
+    ImU32 green   = IM_COL32( 52, 199,  89, 255);
+    ImU32 red     = IM_COL32(255,  69,  58, 255);
+    ImU32 orange  = IM_COL32(255, 159,  10, 255);
+    ImU32 divider = IM_COL32(255, 255, 255,  18);
+    // 玻璃: 收起的岛
+    ImVec4 islandFallback = ImVec4(0.03f, 0.03f, 0.05f, 0.94f);   // 捕获区透明处的底色
+    ImVec4 islandSurface  = ImVec4(0.07f, 0.05f, 0.12f, 0.30f);   // 表面着色
+    float  islandBlurDp = 6.0f, islandLensHeightDp = 14.0f, islandLensAmountDp = 18.0f;
+    float  islandDispersion = 0.60f;
+    // 玻璃: 展开的面板
+    ImVec4 panelFallback = ImVec4(0.03f, 0.03f, 0.05f, 0.84f);
+    ImVec4 panelSurface  = ImVec4(0.07f, 0.05f, 0.12f, 0.40f);
+    float  panelBlurDp = 12.0f, panelLensHeightDp = 30.0f, panelLensAmountDp = 30.0f;
+    float  panelDispersion = 0.0f;      // 大面板关掉色散: 63 次采样/像素 -> 9 次
+    float  panelShadowAlpha = 0.35f;    // 面板外阴影 (压暗游戏画面)
+    // 玻璃: 卡片 / 行
+    ImVec4 cardFallback = ImVec4(0.06f, 0.05f, 0.10f, 0.50f);
+    ImVec4 cardSurface  = ImVec4(0.12f, 0.09f, 0.20f, 0.30f);
+    float  cardBlurDp = 6.0f, cardLensHeightDp = 10.0f, cardLensAmountDp = 12.0f;
+    float  cardDispersion = 0.35f;
+    // Tab 栏
+    ImU32 tabBarTint   = IM_COL32(  6,   5,  12, 120);
+    ImU32 tabIconOn    = IM_COL32(218, 188, 255, 255);
+    ImU32 tabIconOff   = IM_COL32(105, 100, 140, 210);
+    // 平面回退 (Low / Vulkan)
+    ImU32 flatIsland = IM_COL32( 10, 10, 16, 250);
+    ImU32 flatPanel  = IM_COL32( 13, 12, 20, 248);
+    ImU32 flatCard   = IM_COL32( 20, 17, 34, 215);
+    ImU32 flatBorder = IM_COL32(255, 255, 255, 20);
+    // ytbl 组件强调色 (0xAARRGGBB)
+    int toggleAccentArgb = 0xFF8B5CF6;
+    int sliderAccentArgb = 0xFF8B5CF6;
+    int trackArgb        = 0x5C787880;
+    // 按钮文字: 0 = 自动 (浅色按钮深字 / 深色按钮白字)
+    ImU32 buttonText = 0;
+    // 文字投影 (浅色玻璃上提升可读性): 0 = 无
+    float textShadowAlpha = 0.0f;
+    // 面板背景图 (水印): 见 SetBackgroundImage
+    float bgImageAlpha = 0.12f;
+    ImU32 bgImageTint  = 0;      // 0 = 自动 (深色玻璃上白, 白透明玻璃上深色)
+    float bgImageScale = 0.9f;   // 相对面板短边
+};
+
+// 面板背景图: 传入已上传到 GPU 的纹理 (白色笔画 + alpha 的图最合适, 会用 bgImageTint 染色).
+// 画在面板玻璃之上、内容之下, 随面板展开淡入. tex = 0 关闭.
+void SetBackgroundImage(ImTextureID tex, int widthPx, int heightPx);
+
+// 主题预设: 改强调色 / 极光 / 指示器颜色; Clear 额外把岛/面板/卡片改成透明清玻璃
+// (低底色 + 淡白表面), 其它预设恢复深色磨砂. 模糊/折射/色散参数不动.
+enum class Preset { Purple = 0, Blue, Green, Red, Orange, Mono, Clear, Count_ };
+void ApplyPreset(Preset p);                 // 作用于 GetTheme()
+void ApplyAccent(ImU32 accent);             // 用任意一个主色自动推导整套 (深/浅/极光/开关)
+const char* PresetName(Preset p);           // 中文名, 给 UI 用
+
+// 面板出现方式
+//   Floating: 岛常驻顶部; 点岛 -> 屏幕中央弹出悬浮面板 (缩放+淡入弹簧); 再点岛 -> 收回   (默认)
+//   Morph:    岛本身弹簧形变成面板 (iOS 灵动岛式), 面板顶栏 X 或点岛外收回
+enum class PanelMode { Floating = 0, Morph };
+
+// ---------------------------------------------------------------------------
+// 尺寸 / 行为配置.  "pt" = 设计单位, 1pt = 屏幕短边 / designShortSide 像素
+// ---------------------------------------------------------------------------
+struct Config {
+    PanelMode panelMode     = PanelMode::Floating;
+    float designShortSide   = 1264.0f;  // 一加 Ace 5 Pro 短边
+    float ytblDensityMul    = 2.0f;     // ytbl::Dp(1) = pt * 这个值
+    float collapsedWidthPt  = 260.0f;
+    float collapsedHeightPt = 99.0f;
+    float notchCenterYRatio = 0.034f;   // 挖孔中心 y / 屏高
+    float expandedWidthPt   = 1400.0f;
+    float expandedHeightPt  = 1000.0f;
+    float expandedCornerPt  = 36.0f;
+    float screenMarginPt    = 16.0f;
+    float tabBarWidthRatio  = 0.092f;
+    bool  closeOnTapOutside = false;    // true = 点面板外也收回 (常驻模式默认只靠岛切换)
+    bool  showCloseButton   = false;    // true = 面板顶栏右上角显示 X (Morph 模式建议打开)
+    bool  enableGlass       = true;     // false = 不初始化 GL 玻璃 (Vulkan 后端时设 false)
+    Quality quality         = Quality::High;
+    // 形变弹簧 (阻尼比 < 1 会轻微过冲, 就是 "液态" 的弹性)
+    float openDamping = 0.80f, openStiffness = 230.0f;
+    float tabDamping  = 0.82f, tabStiffness  = 300.0f;
+};
+
+struct TabDesc {
+    const char* icon;    // FontAwesome 图标 (ICON_FA_xxx)
+    const char* title;   // 页标题
+};
+
+// 只读状态快照
+struct IslandState {
+    bool   open = false;
+    float  progress = 0.0f;       // 0 收起 .. 1 展开 (弹簧, 可能略微过冲)
+    float  contentAlpha = 0.0f;   // 面板内容透明度
+    int    tab = 0;
+    ImRect rect;                  // 面板矩形 (像素; 形变模式下 = 当前玻璃体)
+    ImRect island;                // 岛矩形 (像素)
+    ImRect content;               // 内容区矩形 (像素)
+    float  pt = 1.0f;
+};
+
+// ---------------------------------------------------------------------------
+// 生命周期
+// ---------------------------------------------------------------------------
+// GL 上下文 + ImGui 上下文 + 字体 就绪后调用. 可重复调用 (Surface 重建后再调一次).
+// 返回 false = 液态玻璃着色器编译失败 / 非 GLES 后端, 套件自动退化为平面绘制.
+bool  Init(float screenW, float screenH, ImFont* textFont, ImFont* iconFont);
+void  Shutdown();              // GL 上下文销毁 *之前* 调用
+void  ShutdownLostContext();   // GL 上下文已经没了才调 (只重置状态)
+bool  IsGlassAvailable();
+void  SetScreen(float screenW, float screenH);   // 旋转 / 尺寸变化时
+void  SetFonts(ImFont* textFont, ImFont* iconFont);
+Theme&  GetTheme();
+Config& GetConfig();
+float Pt(float v);             // 设计单位 -> 像素
+float Dp(float v);             // = ytbl::Dp
+
+// ---------------------------------------------------------------------------
+// 每帧
+// ---------------------------------------------------------------------------
+void NewFrame();               // ImGui::NewFrame() 之前调用一次
+
+// 在全屏透明 ImGui 窗口内调用. 返回 true = 面板内容可见, 可以画内容区组件
+bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount);
+void EndIsland();
+
+const IslandState& GetIsland();
+void SetOpen(bool open);
+void Toggle();
+void SetTab(int index);
+void SetCollapsedLabel(const char* label, const char* openLabel = "关闭");   // 岛中间的文字: 面板收起时 / 展开时
+void SetTitle(const char* title);            // 展开后标题 (默认 "液态灵动岛")
+void SetStatusDot(ImU32 color);              // 左侧呼吸点颜色
+// 岛上左右两个计数 (例: 左 己方剩余 绿, 右 敌方剩余 红). ally < 0 = 关闭, 恢复 呼吸点 + 菜单图标
+void SetIslandCounters(int ally, int enemy,
+                       ImU32 allyColor = IM_COL32(52, 199, 89, 255),
+                       ImU32 enemyColor = IM_COL32(255, 69, 58, 255));
+
+// ---------------------------------------------------------------------------
+// 内容区布局 (单位 pt)
+// ---------------------------------------------------------------------------
+struct Layout {
+    ImRect area;      // 可用区域 (像素)
+    float  y;         // 当前游标 (像素)
+    float  gapPt;     // 行间距
+
+    ImRect Row(float heightPt);                       // 取一整行
+    void   Space(float heightPt);                     // 空行
+    // n 个等宽格子, cols 列, 每格高 heightPt; out 至少 n 个
+    void   Grid(int cols, float heightPt, float colGapPt, ImRect* out, int n);
+    float  Remaining() const { return area.Max.y - y; }
+};
+Layout ContentLayout(float padPt = 18.0f);   // 基于当前内容区
+
+// ---------------------------------------------------------------------------
+// 内容区组件 (BeginIsland/EndIsland 之间调用; 自动乘以内容透明度)
+// ---------------------------------------------------------------------------
+void PageTitle(Layout& L, const char* title);                 // 页标题 + 分割线
+void Card(const char* id, const ImRect& r, const char* icon,
+          const char* label, const char* value, ImU32 valueColor);
+bool ToggleRow(const char* id, const ImRect& r, const char* icon,
+               const char* label, bool* value);               // 返回 true = 本帧翻转
+bool SliderRow(const char* id, const ImRect& r, const char* icon,
+               const char* label, float* value, float vmin, float vmax,
+               const char* fmt = "%.0f");                     // 返回 true = 本帧变化
+bool Button(const char* id, const ImRect& r, const char* label, ImU32 tint = 0);
+void Placeholder(const ImRect& r, const char* text);
+void Divider(Layout& L);
+
+// 通用: 在任意位置画一块玻璃 (无 GLES 时自动平面回退)
+//   capture=false: 不捕获帧缓冲, 只用 fallback 底色 + 高光/内阴影 (零开销的 "廉价玻璃")
+void GlassRect(ImDrawList* dl, const ImRect& r, float cornerPx,
+               const ImVec4& fallback, const ImVec4& surface,
+               float blurDp, float lensHeightDp, float lensAmountDp,
+               float dispersion, float alpha, bool withAurora = false, bool capture = true);
+
+// 文字 / 图标工具 (字号: 像素)
+ImU32 WithAlpha(ImU32 col, float a);
+void  Text(ImDrawList* dl, float sizePx, const ImVec2& pos, ImU32 col, const char* text);
+void  TextCentered(ImDrawList* dl, float sizePx, const ImVec2& center, ImU32 col, const char* text);
+void  TextRight(ImDrawList* dl, float sizePx, const ImVec2& rightCenter, ImU32 col, const char* text);
+void  Icon(ImDrawList* dl, const char* icon, const ImVec2& center, float sizePx, ImU32 col);
+
+}

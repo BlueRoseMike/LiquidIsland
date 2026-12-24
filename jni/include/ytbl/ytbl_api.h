@@ -192,15 +192,29 @@ inline void DrawAll() {
         ImGui::Dummy(ImVec2(w, h));
     }
     ImGui::Spacing();
-    DrawButton();
+    {
+        // "打开弹窗" 和玻璃按钮放同一行 (垂直居中). 原来单独放在最后一行, 在灵动岛面板里
+        // 超出了可用高度被裁掉, 弹窗根本点不出来.
+        const float rowY = ImGui::GetCursorPosY();
+        DrawButton();
+        // 也用玻璃按钮 (原来是 ImGui 自带的原生按钮, 和旁边的玻璃组件放在一起很突兀)
+        static ytbl::LiquidButton dialogBtn;
+        dialogBtn.label            = "打开弹窗";
+        dialogBtn.textSizeSp       = buttonTextSp;
+        dialogBtn.contentColor     = buttonTextColor;
+        dialogBtn.autoContentColor = false;
+        dialogBtn.hasSurface       = true;
+        dialogBtn.surfaceColor     = Argb4(0x33FFFFFF);
+        ImGui::SameLine(0.0f, ytbl::Dp(12.0f));
+        ImGui::SetCursorPosY(rowY);
+        if (dialogBtn.Draw(ImVec2(ytbl::Dp(buttonWidthDp), ytbl::Dp(buttonHeightDp)))) OpenDialog();
+    }
     ImGui::Spacing();
     DrawToggle();
     ImGui::Spacing();
     DrawSlider();
     ImGui::Spacing();
     DrawTabs();
-    ImGui::Spacing();
-    if (ImGui::Button("打开弹窗(模态)")) OpenDialog();
     DrawDialog();
 }
 

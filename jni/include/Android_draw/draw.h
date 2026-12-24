@@ -42,14 +42,23 @@ extern bool permeate_record_ini;
 
 // 启动参数 (main.cpp 解析, init_My_drawdata 应用):
 //   --open            启动即展开面板
-//   --preset <name>   purple|blue|green|red|orange|mono|clear
+//   --preset <name>   purple|blue|green|red|orange|mono|clear|glacier
 //   --accent RRGGBB   任意主色 (自动推导整套)
 //   --quality 0|1|2   玻璃质量 高|中|低
 //   --tab N           初始 Tab
 //   --logo            面板显示 SCP 水印 (默认不显示)
+//   --fps N           帧率上限 0|30|60|90|120 (0 = 跟随屏幕, 默认)
+//   --glyphs <mode>   full|std|common  字体烘焙的汉字范围: 全部 2 万多字 | 通用规范 7832 字 (默认) | 2500 常用字
+//   --font <which>    embedded|system|both  用哪种字体:
+//                       embedded  只用内嵌的 OPPO Sans 粗体 (默认; 每台手机上长得一样)
+//                       system    只用手机 /system/fonts 里的 Noto Sans CJK 常规体 (找不到就退回内嵌的)
+//                       both      两种都加载: 标题 / 数值用内嵌粗体, 行 / 卡片的标签用系统常规体 (多占约 16 MB)
 struct LaunchOptions {
     bool open = false;
     bool logo = false;
+    int  glyphs = 1;           // 0 full / 1 std / 2 common
+    int  fontMode = 0;         // 0 embedded / 1 system / 2 both
+    int  fps = 0;              // 帧率上限, 0 = 跟随屏幕
     int  preset = -1;
     bool accentSet = false;
     unsigned int accent = 0;   // 0xRRGGBB
@@ -63,6 +72,7 @@ extern void screen_config();// 获取屏幕信息
 extern void drawBegin();// 布局UI
 extern void Layout_tick_UI(bool *main_thread_flag);
 extern void init_My_drawdata();// 初始化绘制数据
+extern void frame_pace();      // 帧率上限: 每帧 EndFrame() 之后调用一次 (见 draw_Gui.cpp)
 
 
 

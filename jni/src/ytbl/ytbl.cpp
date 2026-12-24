@@ -6,6 +6,7 @@
  *   - DrawGlass 可指定 ImDrawList
  *   - 渲染回调里去掉每帧重复设置的 glTexParameteri
  *   - 组件支持自定义 ImFont / 文案 / 不被主题覆盖的文字色
+ * 2026/12/23 修订: 见 ytbl.h 头部 (开关死区 / 慢拖被打断 / 表面色不跟 alpha / 组件 alpha + enabled)
  */
 
 #include "ytbl/ytbl.h"
@@ -392,7 +393,8 @@ void DrawGlass(const ImRect& rect, const GlassParams& params, ImDrawList* dl) {
     j.surfaceColor[0] = params.surfaceColor.x;
     j.surfaceColor[1] = params.surfaceColor.y;
     j.surfaceColor[2] = params.surfaceColor.z;
-    j.surfaceColor[3] = params.surfaceColor.w;
+    // 表面色也乘上整体透明度: 否则 alpha -> 0 时玻璃还剩 surfaceColor.a 那么不透明, 淡入淡出会 "跳" 一下
+    j.surfaceColor[3] = params.surfaceColor.w * Clamp01(params.alpha);
     j.tintMode = params.tintMode;
     j.useTexture = (params.useBackdrop && s_BackdropEnabled) ? 1.0f : 0.0f;
     j.opaque = params.opaqueBackdrop ? 1.0f : 0.0f;
@@ -558,6 +560,22 @@ static inline float FrameDt() {
     return dt > 0.0f ? dt : 1.0f / 60.0f;
 }
 
+// 颜色的 alpha 通道乘以 a
+static inline ImU32 MulAlpha(ImU32 col, float a) {
+    a = Clamp01(a);
+    if (a >= 1.0f) return col;
+    const ImU32 base = (col >> IM_COL32_A_SHIFT) & 0xFF;
+    return (col & ~IM_COL32_A_MASK) | ((ImU32)(base * a + 0.5f) << IM_COL32_A_SHIFT);
+}
+
+// "手指还在动" 的判断: 相对参考点的累计位移超过 2px 就算动了, 并把参考点挪过来.
+// (旧版看单帧位移: 120Hz 下每秒 180px 以内的慢拖每帧都不到 1.5px, 会被当成 "按住不动")
+static inline bool MovedFromAnchor(float now, float& anchor) {
+    if (fabsf(now - anchor) <= 2.0f) return false;
+    anchor = now;
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // LiquidDialog
 // ---------------------------------------------------------------------------
@@ -574,9 +592,26 @@ int LiquidDialog::Draw(const ImVec2& areaSizePx) {
     const float fullH = areaSizePx.y > 1.0f ? areaSizePx.y : windowSize.y;
     const ImVec2 fullMin(windowPos.x, windowPos.y);
     const ImVec2 fullMax(windowPos.x + fullW, windowPos.y + fullH);
+
+    // 弹窗画在自己的一层顶层窗口里, 盖住整个区域. 这样才是真的 "模态":
+    // 旧版直接画在调用者的窗口里, 而 ImGui 里先提交的控件先命中, 身后的滑块 / 开关 / 标签栏
+    // 会把点击抢走 —— 压在滑块上面的 "取消" 点不动, 反而把滑块拖走了.
+    char layerName[48];
+    snprintf(layerName, sizeof(layerName), "##ytbl_dialog_%p", (void*)this);
+    ImGui::SetNextWindowPos(fullMin);
+    ImGui::SetNextWindowSize(ImVec2(fullW, fullH));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
+    ImGui::Begin(layerName, nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                 ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar(3);
+    ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
-    const bool modalClicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    // 只有点在这一层里 (遮罩上) 才算 "点遮罩关闭"; 旧版屏幕上任何地方的点击都会关掉弹窗
+    const bool modalClicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered();
 
     const float baseW = fminf(fullW - Dp(80.0f), Dp(420.0f));
     const float dialogW = fmaxf(Dp(260.0f), baseW);
@@ -608,9 +643,9 @@ int LiquidDialog::Draw(const ImVec2& areaSizePx) {
     params.surfaceColor = ImVec4(((surfaceRgb >> 16) & 0xFF) / 255.0f,
                                  ((surfaceRgb >> 8) & 0xFF) / 255.0f,
                                  (surfaceRgb & 0xFF) / 255.0f,
-                                 (IsLightTheme() ? 0.60f : 0.40f) * p);
+                                 IsLightTheme() ? 0.60f : 0.40f);
     params.tintMode = 2.0f;
-    params.alpha = p;
+    params.alpha = p;   // 表面色由 DrawGlass 统一乘 alpha
     DrawGlass(dialogRect, params, dl);
 
     const float titleSize = Dp(24.0f);
@@ -675,7 +710,7 @@ int LiquidDialog::Draw(const ImVec2& areaSizePx) {
                        okayRect.GetCenter().y - okayTextSize.y * 0.5f),
                 IM_COL32(255, 255, 255, (int)(255.0f * p)), oText);
 
-    ImGui::SetCursorScreenPos(ImVec2(fullMin.x, fullMax.y));
+    ImGui::End();
     return 0;
 }
 
@@ -686,11 +721,16 @@ bool LiquidButton::Draw(const ImVec2& sizePx) {
     bool clicked = false;
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImRect rect(p, ImVec2(p.x + sizePx.x, p.y + sizePx.y));
-    ImGui::PushID(this);
-    ImGui::InvisibleButton("##ytbl_btn", sizePx, ImGuiButtonFlags_MouseButtonLeft);
-    ImGui::PopID();
-    bool held = ImGui::IsItemActive();
-    if (ImGui::IsItemClicked()) { clicked = true; clickCount++; }
+    bool held = false;
+    if (enabled) {
+        ImGui::PushID(this);
+        ImGui::InvisibleButton("##ytbl_btn", sizePx, ImGuiButtonFlags_MouseButtonLeft);
+        ImGui::PopID();
+        held = ImGui::IsItemActive();
+        if (ImGui::IsItemClicked()) { clicked = true; clickCount++; }
+    } else {
+        ImGui::Dummy(sizePx);   // 只占位, 不收输入
+    }
 
     if (interactive && held) {
         ImVec2 mp = ImGui::GetIO().MousePos;
@@ -712,7 +752,7 @@ bool LiquidButton::Draw(const ImVec2& sizePx) {
     params.effects.SetChromaticAberration(0.28f);
     params.hasHighlight = true;
     params.highlight = Highlight();
-    params.alpha = 1.0f;
+    params.alpha = alpha;
     params.backdropFallback = customFallback ? backdropFallback : FrostedBackdrop();
 
     if (hasTint) {
@@ -758,9 +798,10 @@ bool LiquidButton::Draw(const ImVec2& sizePx) {
     if (label && label[0]) {
         if (contentShadowColor != 0) {
             const float off = 0.8f * s_Density + 0.5f;
-            dl->AddText(f, fontSize, ImVec2(cx0 + off, cy - ts.y * 0.5f + off), ToImU32(contentShadowColor), label);
+            dl->AddText(f, fontSize, ImVec2(cx0 + off, cy - ts.y * 0.5f + off),
+                        MulAlpha(ToImU32(contentShadowColor), alpha), label);
         }
-        dl->AddText(f, fontSize, ImVec2(cx0, cy - ts.y * 0.5f), textCol, label);
+        dl->AddText(f, fontSize, ImVec2(cx0, cy - ts.y * 0.5f), MulAlpha(textCol, alpha), label);
     }
 
     return clicked;
@@ -777,33 +818,42 @@ bool LiquidToggle::Draw(const ImVec2& sizePx) {
     float trackX = p.x, trackY = p.y + (sizePx.y - trackH) * 0.5f;
     float thumbY = p.y + (sizePx.y - thumbH) * 0.5f;
 
-    ImGui::PushID(this);
-    ImGui::InvisibleButton("##ytbl_toggle", sizePx, ImGuiButtonFlags_MouseButtonLeft);
-    ImGui::PopID();
-    bool held = ImGui::IsItemActive();
-
-    if (ImGui::IsItemActivated()) {
-        float mx = ImGui::GetIO().MousePos.x, my = ImGui::GetIO().MousePos.y;
-        float valueNow = animation.GetValue();
-        float txNow = Lerpf(Dp(2.0f), Dp(22.0f), valueNow);
-        float tl = trackX + txNow, tr = tl + thumbW;
-        float tt = thumbY, tb = thumbY + thumbH;
-        if (mx >= tl && mx <= tr && my >= tt && my <= tb) {
-            lastRawX = mx;
-            touchActive = true;
+    bool held = false, activated = false, deactivated = false;
+    if (enabled) {
+        ImGui::PushID(this);
+        ImGui::InvisibleButton("##ytbl_toggle", sizePx, ImGuiButtonFlags_MouseButtonLeft);
+        ImGui::PopID();
+        held = ImGui::IsItemActive();
+        activated = ImGui::IsItemActivated();
+        deactivated = ImGui::IsItemDeactivated();
+    } else {
+        ImGui::Dummy(sizePx);   // 只占位, 不收输入
+        if (touchActive) {      // 手势做到一半被禁用: 取消, 不翻转
+            touchActive = false;
             didDrag = false;
-            heldSince = (float)ImGui::GetTime();
-            animation.Press();
+            animation.UpdateValue(selected ? 1.0f : 0.0f);
+            animation.Release();
         }
+    }
+
+    // 整个点击区都算数: 点一下翻转, 横向拖动跟手.
+    // (旧版只认落在拇指矩形里的按下, 轨道其余部分和拇指上下方按了没反应, 却又把点击吃掉)
+    if (activated) {
+        const float mx = ImGui::GetIO().MousePos.x;
+        lastRawX = downRawX = holdAnchorX = mx;
+        touchActive = true;
+        didDrag = false;
+        heldSince = (float)ImGui::GetTime();
+        animation.Press();
     }
     if (held && touchActive) {
         float now = ImGui::GetIO().MousePos.x;
         float dx = now - lastRawX;
         lastRawX = now;
-        if (fabsf(dx) > 2.0f) {
-            didDrag = true;
-            heldSince = (float)ImGui::GetTime();
-        }
+        // 离按下点超过 8dp 才算拖 (手指点一下本来就会抖几个像素; 旧版单帧 > 2px 就算拖,
+        // 结果是抖了一下的点击被当成 "拖了一点又没拖过半", 不翻转)
+        if (fabsf(now - downRawX) > Dp(8.0f)) didDrag = true;
+        if (MovedFromAnchor(now, holdAnchorX)) heldSince = (float)ImGui::GetTime();
         // 触屏丢 UP 事件的保险: 按住不动超过 2s 视为松手
         if ((double)heldSince > 0.0 && ImGui::GetTime() - (double)heldSince > 2.0) {
             ImGui::GetIO().MouseDown[0] = false;
@@ -820,7 +870,7 @@ bool LiquidToggle::Draw(const ImVec2& sizePx) {
             animation.UpdateValue(Clampf(animation.GetTargetValue() + delta, 0.0f, 1.0f));
         }
     }
-    if (ImGui::IsItemDeactivated() && touchActive) {
+    if (deactivated && touchActive) {
         touchActive = false;
         bool newSelected;
         if (didDrag) newSelected = animation.GetTargetValue() >= 0.5f;
@@ -840,7 +890,7 @@ bool LiquidToggle::Draw(const ImVec2& sizePx) {
         IsLightTheme() && accentColor == 0xFF30D158 ? 0xFF34C759 : accentColor;
     int track = IsLightTheme() ? Argb(1.0f, 0x787878)
                                : Argb(1.0f, trackColor & 0x00FFFFFF);
-    ImU32 trackCol = ToImU32(ColorLerp(track, effectiveAccent, Clamp01(value)));
+    ImU32 trackCol = MulAlpha(ToImU32(ColorLerp(track, effectiveAccent, Clamp01(value))), alpha);
     dl->AddRectFilled(ImVec2(trackX, trackY), ImVec2(trackX + trackW, trackY + trackH),
                       trackCol, trackH * 0.5f, 0);
 
@@ -874,8 +924,10 @@ bool LiquidToggle::Draw(const ImVec2& sizePx) {
     params.highlight = Highlight(ambient.widthDp / 1.5f, ambient.blurRadiusDp / 1.5f, hp, ambient.style);
     params.hasShadow = true;
     params.shadow = Shadow(4.0f, ((int)(255.0f * 0.05f + 0.5f) << 24));
+    params.shadow.alpha = alpha;
     params.hasInnerShadow = pressP > 0.001f;
     params.innerShadow = InnerShadow(4.0f * pressP, pressP);
+    params.alpha = alpha;
 
     DrawGlass(ImRect(thumbPos, ImVec2(thumbPos.x + tw, thumbPos.y + th)), params, dl);
     return toggled;
@@ -893,13 +945,26 @@ bool LiquidSlider::Draw(const ImVec2& sizePx) {
     float thumbY = p.y + (sizePx.y - thumbH) * 0.5f;
     const float spanX = sizePx.x > 1 ? sizePx.x : 1;
 
-    ImGui::PushID(this);
-    ImGui::InvisibleButton("##ytbl_slider", sizePx, ImGuiButtonFlags_MouseButtonLeft);
-    ImGui::PopID();
-    bool held = ImGui::IsItemActive();
+    bool held = false, activated = false, deactivated = false;
+    if (enabled) {
+        ImGui::PushID(this);
+        ImGui::InvisibleButton("##ytbl_slider", sizePx, ImGuiButtonFlags_MouseButtonLeft);
+        ImGui::PopID();
+        held = ImGui::IsItemActive();
+        activated = ImGui::IsItemActivated();
+        deactivated = ImGui::IsItemDeactivated();
+    } else {
+        ImGui::Dummy(sizePx);   // 只占位, 不收输入
+        if (dragging || trackTapPending) {   // 手势做到一半被禁用: 取消, 值停在当前位置
+            dragging = false;
+            trackTapPending = false;
+            animation.Release();
+        }
+    }
 
-    if (ImGui::IsItemActivated()) {
+    if (activated) {
         float mx = ImGui::GetIO().MousePos.x, my = ImGui::GetIO().MousePos.y;
+        holdAnchorX = mx;
         float prog0 = Clamp01(animation.GetProgress());
         float raw0 = -thumbW * 0.5f + sizePx.x * prog0;
         float tx0 = Clampf(raw0, -thumbW * 0.25f, sizePx.x - thumbW * 0.75f);
@@ -942,14 +1007,12 @@ bool LiquidSlider::Draw(const ImVec2& sizePx) {
             didDrag = true;
             changed = true;
         }
-        if (fabsf(dx) > 1.5f) {
-            heldSince = (float)ImGui::GetTime();
-        }
+        if (MovedFromAnchor(mx, holdAnchorX)) heldSince = (float)ImGui::GetTime();
         float target = animation.GetTargetValue() + (rangeEnd - rangeStart) * (dx / spanX);
         value = Clampf(target, rangeStart, rangeEnd);
         animation.UpdateValue(value);
     }
-    if (ImGui::IsItemDeactivated()) {
+    if (deactivated) {
         if (dragging) {
             dragging = false;
             animation.Release();
@@ -983,12 +1046,12 @@ bool LiquidSlider::Draw(const ImVec2& sizePx) {
                     thumbY + (thumbH - th) * 0.5f);
 
     dl->AddRectFilled(ImVec2(p.x, trackY), ImVec2(p.x + sizePx.x, trackY + trackH),
-                      ToImU32(track), trackH * 0.5f, 0);
+                      MulAlpha(ToImU32(track), alpha), trackH * 0.5f, 0);
     float fillW = sizePx.x * progress;
     if (fillW > 0.5f) {
         float fillRadius = (fillW < trackH ? fillW : trackH) * 0.5f;
         dl->AddRectFilled(ImVec2(p.x, trackY), ImVec2(p.x + fillW, trackY + trackH),
-                          ToImU32(effectiveAccent), fillRadius, 0);
+                          MulAlpha(ToImU32(effectiveAccent), alpha), fillRadius, 0);
     }
 
     GlassParams params;
@@ -1014,6 +1077,8 @@ bool LiquidSlider::Draw(const ImVec2& sizePx) {
     params.backdropScaleX = Lerpf(2.0f / 3.0f, 1.0f, pressP);
     params.backdropScaleY = Lerpf(0.0f, 1.0f, pressP);
     params.backdropMix = 1.0f;
+    params.shadow.alpha = alpha;
+    params.alpha = alpha;
     DrawGlass(ImRect(thumbPos, ImVec2(thumbPos.x + tw, thumbPos.y + th)), params, dl);
     return changed;
 }
@@ -1041,8 +1106,8 @@ bool LiquidBottomTabs::Draw(const ImVec2& sizePx) {
     if (!held && !touchActive) gestureMoved = false;
     if (ImGui::IsItemActivated()) {
         lastRawX = ImGui::GetIO().MousePos.x;
-        gestureDownX = ImGui::GetIO().MousePos.x;
-        gestureDownY = ImGui::GetIO().MousePos.y;
+        gestureDownX = holdAnchorX = ImGui::GetIO().MousePos.x;
+        gestureDownY = holdAnchorY = ImGui::GetIO().MousePos.y;
         gestureMoved = false;
         releaseHandled = false;
         touchActive = true;
@@ -1076,7 +1141,8 @@ bool LiquidBottomTabs::Draw(const ImVec2& sizePx) {
         lastRawX = mx;
         float ddx = mx - gestureDownX, ddy = my - gestureDownY;
         if (ddx * ddx + ddy * ddy > Dp(8.0f) * Dp(8.0f)) gestureMoved = true;
-        if (fabsf(dx) > 1.5f || fabsf(ddy) > 1.5f) heldSince = (float)ImGui::GetTime();
+        const bool movedX = MovedFromAnchor(mx, holdAnchorX), movedY = MovedFromAnchor(my, holdAnchorY);
+        if (movedX || movedY) heldSince = (float)ImGui::GetTime();
         float target = animation.GetTargetValue() + dx / tabWidth;
         animation.UpdateValue(Clampf(target, 0.0f, (float)(n - 1)));
         rawDragOffsetPx += dx;

@@ -6,8 +6,10 @@
 #include <linux/uinput.h>
 #include <vector>
 #include <thread>
+#include <mutex>
 #include <unordered_map>
 #include "spinlock.h"
+#include "TouchPointer.h"
 
 #include "imgui.h"
 #include "TouchHelperA.h"
@@ -45,6 +47,28 @@ namespace Touch {
     static std::function<void(std::vector<Device> *)> callback;
 
     static spinlock lock;
+
+    // 给 ImGui 的指针事件: 触摸线程只往队列里放, 主线程每帧 PumpImGui() 取走.
+    // (旧版在触摸线程里直接写 io.MousePos / io.MouseDown, 见 TouchPointer.h 开头的说明)
+    static std::mutex uiMutex;
+    static PointerTracker uiPointer;
+    static std::vector<PointerEvent> uiQueue;
+
+    void PumpImGui() {
+        if (ImGui::GetCurrentContext() == nullptr) return;
+        std::vector<PointerEvent> events;
+        {
+            std::lock_guard<std::mutex> guard(uiMutex);
+            events.swap(uiQueue);
+        }
+        if (events.empty()) return;
+        ImGuiIO &io = ImGui::GetIO();
+        io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+        for (const PointerEvent &e: events) {
+            if (e.kind == PointerEvent::Pos) io.AddMousePosEvent(e.x, e.y);
+            else io.AddMouseButtonEvent(0, e.down);
+        }
+    }
 
     void Upload() {
         static bool isFirstDown = true;
@@ -179,6 +203,7 @@ namespace Touch {
         Device &device = devices[i];
 
         int latest = 0;
+        int newDownSlot = -1;   // 本包里新按下的 slot (给 ImGui 指针用)
         input_event inputEvent[64]{0};
 
         while (initialized) {
@@ -200,6 +225,7 @@ namespace Touch {
                         if (ie.value == -1) {
                             device.Finger[latest].isDown = false;
                         } else {
+                            if (!device.Finger[latest].isDown) newDownSlot = latest;
                             device.Finger[latest].id = (i * 2 + 1) * maxF + latest;
                             device.Finger[latest].isDown = true;
                         }
@@ -217,16 +243,21 @@ namespace Touch {
                     }
                 }
                 if (ie.code == SYN_REPORT) {
-                    if (ImGui::GetCurrentContext() != nullptr) {
-                        ImGuiIO &io = ImGui::GetIO();
-                        if (device.Finger[latest].isDown) {
-                            auto pos = Touch2Screen(device.Finger[latest].pos);
-                            io.MousePos = ImVec2(pos.x, pos.y);
-                            io.MouseDown[0] = true;
-                        } else {
-                            io.MouseDown[0] = false;
-                        }
+                    {
+                        std::lock_guard<std::mutex> guard(uiMutex);
+                        uiPointer.Report(i, newDownSlot,
+                            [&device](int slot, float &x, float &y) {
+                                if (slot < 0 || slot >= maxF || !device.Finger[slot].isDown) return false;
+                                auto pos = Touch2Screen(device.Finger[slot].pos);
+                                x = pos.x;
+                                y = pos.y;
+                                return true;
+                            },
+                            [](const PointerEvent &e) {
+                                if (uiQueue.size() < 4096) uiQueue.push_back(e);   // 主线程没在取时不无限涨
+                            });
                     }
+                    newDownSlot = -1;
 
                     if (!readOnly) {
                         if (callback) {

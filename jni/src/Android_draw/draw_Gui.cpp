@@ -5,6 +5,10 @@
 #include "draw.h"
 
 #include <string.h>
+#include <time.h>
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#endif
 
 #include "My_font/zh_Font.h"
 #include "My_font/fontawesome-brands.h"
@@ -35,12 +39,24 @@ int native_window_screen_x = 0, native_window_screen_y = 0;
 LaunchOptions g_launch;
 
 void parse_launch_args(int argc, char* argv[]) {
-    static const char* presetNames[] = { "purple", "blue", "green", "red", "orange", "mono", "clear" };
+    static const char* presetNames[] = { "purple", "blue", "green", "red", "orange", "mono", "clear", "glacier" };
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
         const char* v = (i + 1 < argc) ? argv[i + 1] : nullptr;
         if (strcmp(a, "--open") == 0) { g_launch.open = true; }
         else if (strcmp(a, "--logo") == 0) { g_launch.logo = true; }
+        else if (strcmp(a, "--font") == 0 && v) {
+            if (strcasecmp(v, "system") == 0) g_launch.fontMode = 1;
+            else if (strcasecmp(v, "both") == 0) g_launch.fontMode = 2;
+            else g_launch.fontMode = 0;
+            ++i;
+        }
+        else if (strcmp(a, "--glyphs") == 0 && v) {
+            if (strcasecmp(v, "full") == 0) g_launch.glyphs = 0;
+            else if (strcasecmp(v, "common") == 0) g_launch.glyphs = 2;
+            else g_launch.glyphs = 1;
+            ++i;
+        }
         else if (strcmp(a, "--preset") == 0 && v) {
             for (int k = 0; k < (int)(sizeof(presetNames) / sizeof(presetNames[0])); ++k)
                 if (strcasecmp(v, presetNames[k]) == 0) g_launch.preset = k;
@@ -53,10 +69,20 @@ void parse_launch_args(int argc, char* argv[]) {
         }
         else if (strcmp(a, "--quality") == 0 && v) { g_launch.quality = atoi(v); ++i; }
         else if (strcmp(a, "--tab") == 0 && v)     { g_launch.tab = atoi(v); ++i; }
+        else if (strcmp(a, "--fps") == 0 && v) {
+            const int f = atoi(v);
+            g_launch.fps = (f == 30 || f == 60 || f == 90 || f == 120) ? f : 0;
+            ++i;
+        }
     }
 }
 
+// 启动参数只在第一次初始化时应用. init_My_drawdata 在 Surface 重建后会再走一遍,
+// 那时不能把用户运行中改过的主题 / 质量 / 当前 Tab 又打回启动参数.
 static void apply_launch_options() {
+    static bool applied = false;
+    if (applied) return;
+    applied = true;
     if (g_launch.preset >= 0 && g_launch.preset < (int)li::Preset::Count_)
         li::ApplyPreset((li::Preset)g_launch.preset);
     if (g_launch.accentSet)
@@ -78,13 +104,18 @@ ImFont* icon_font_2 = NULL;
 // ═══════════════════════════════════════════════════
 bool M_Android_LoadFont(float SizePixels) {
     ImGuiIO& io = ImGui::GetIO();
-    ImFontConfig config;
-    config.FontDataOwnedByAtlas = false;
-    config.SizePixels           = SizePixels;
-    config.OversampleH          = 1;
-    ::zh_font = io.Fonts->AddFontFromMemoryTTF(
-        (void*)OPPOSans_H, OPPOSans_H_size, 0.0f,
-        &config, io.Fonts->GetGlyphRangesChineseFull());
+    if (g_launch.fontMode == 1 && ImGui::SystemFont != NULL) {
+        // 只用系统字体: 它刚刚已经加进图集, 是最后一个字体, 下面的图标直接合并进它
+        ::zh_font = ImGui::SystemFont;
+    } else {
+        ImFontConfig config;
+        config.FontDataOwnedByAtlas = false;
+        config.SizePixels           = SizePixels;
+        config.OversampleH          = 1;
+        ::zh_font = io.Fonts->AddFontFromMemoryTTF(
+            (void*)OPPOSans_H, OPPOSans_H_size, 0.0f,
+            &config, ImGui::My_GetGlyphRanges(g_launch.glyphs));
+    }
 
     // FontAwesome 合并进 zh_font (MergeMode), 所以 icon_font_* 和 zh_font 是同一个 ImFont
     static const ImWchar icon_range[] = {ICON_MIN_FA, ICON_MAX_FA, 0};
@@ -92,23 +123,30 @@ bool M_Android_LoadFont(float SizePixels) {
     ic.MergeMode = true; ic.PixelSnapH = true;
     ic.OversampleH = 3;  ic.OversampleV = 3;
     ic.SizePixels  = SizePixels;
+    // 合并顺序 = 同一个码位谁先命中用谁. solid 放最前: 所有图标统一成实心.
+    // (旧顺序 brands -> regular -> solid 下, regular 里有的图标是线框、没有的是实心, 一页里两种风格混着)
+    ::icon_font_2 = io.Fonts->AddFontFromMemoryCompressedTTF(
+        &font_awesome_solid_compressed_data,
+        sizeof(font_awesome_solid_compressed_data), 0.0f, &ic, icon_range);
     ::icon_font_0 = io.Fonts->AddFontFromMemoryCompressedTTF(
         &font_awesome_brands_compressed_data,
         sizeof(font_awesome_brands_compressed_data), 0.0f, &ic, icon_range);
     ::icon_font_1 = io.Fonts->AddFontFromMemoryCompressedTTF(
         &font_awesome_regular_compressed_data,
         sizeof(font_awesome_regular_compressed_data), 0.0f, &ic, icon_range);
-    ::icon_font_2 = io.Fonts->AddFontFromMemoryCompressedTTF(
-        &font_awesome_solid_compressed_data,
-        sizeof(font_awesome_solid_compressed_data), 0.0f, &ic, icon_range);
 
     io.Fonts->AddFontDefault();
     return zh_font != nullptr;
 }
 
+static void frame_rate_on_surface_ready();   // 定义在下面 "帧率上限" 一节
+
 void init_My_drawdata() {
     ImGui::StyleColorsDark();
-    ImGui::My_Android_LoadSystemFont(40.0f);
+    // 字体图集是这个程序最大的一块内存 (每个字体 x 每个字都要烘一张位图):
+    // 默认只烘通用规范汉字 (--glyphs), 只用内嵌的一种字体 (--font 可以换成系统字体或两种都用)
+    if (g_launch.fontMode == 0) ImGui::SystemFont = NULL;
+    else ImGui::My_Android_LoadSystemFont(40.0f, ImGui::My_GetGlyphRanges(g_launch.glyphs));
     M_Android_LoadFont(40.0f);
     ImGui::GetStyle().ScaleAllSizes(3.25f);
     ::Aekun_image = graphics->LoadTextureFromMemory(
@@ -118,6 +156,9 @@ void init_My_drawdata() {
     screen_config();
     li::GetConfig().enableGlass = (strcmp(graphics->RenderName, "OpenGL") == 0);   // Vulkan 时退化平面
     li::Init((float)displayInfo.width, (float)displayInfo.height, zh_font, icon_font_2);
+    // --font both 时: 行和卡片的标签用系统字体的常规字重, 标题 / 数值 / 按钮仍用 OPPO Sans 粗体.
+    // 其余情况全部文字是同一种字体, 不单设标签字体
+    li::SetLabelFont(g_launch.fontMode == 2 ? ImGui::SystemFont : NULL);
     li::SetTitle("液态灵动岛");
     li::SetCollapsedLabel("菜单");
     // 面板背景水印, 仅 --logo 时启用 (Surface 重建后纹理会重新上传, 所以每次 init 都重设)
@@ -129,6 +170,7 @@ void init_My_drawdata() {
         li::SetBackgroundImage(0, 0, 0);
     }
     apply_launch_options();
+    frame_rate_on_surface_ready();
 }
 
 void screen_config() { ::displayInfo = android::ANativeWindowCreator::GetDisplayInfo(); }
@@ -152,6 +194,16 @@ void drawBegin() {
         ::init_My_drawdata();
         ::permeate_record_ini = false;
     }
+    // 字体图集上传到 GPU 之后 (第一帧渲染完), 内存里的像素副本 (Alpha8 + RGBA32) 和字体文件副本就没用了, 释放掉.
+    // 必须在两帧之间做 (NewFrame 到 Render 之间图集是锁着的), 所以放在这里.
+    // Surface 重建后上下文和字体都会重来, 这里按 "还有没有副本" 判断, 会再释放一遍.
+    if (ImGui::GetCurrentContext() != nullptr) {
+        ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+        if (atlas->TexID != 0 && (atlas->TexPixelsAlpha8 != nullptr || atlas->TexPixelsRGBA32 != nullptr)) {
+            atlas->ClearInputData();
+            atlas->ClearTexData();
+        }
+    }
     static uint32_t orientation = -1;
     screen_config();
     if (orientation != displayInfo.orientation) {
@@ -172,7 +224,58 @@ static struct {
     bool  safeMode = true;
     int   quality = 0;
     float fpsSmooth = 0.0f;
+    int   fpsCap = 0;          // 帧率上限: 0 = 跟随屏幕, 或 30 / 60 / 90 / 120
 } Demo;
+
+// ═══════════════════════════════════════════════════
+//  帧率上限
+// ═══════════════════════════════════════════════════
+// 悬浮窗每帧 eglSwapBuffers 都跟屏幕的垂直同步走, 所以不设上限时帧率 = 屏幕当前的刷新率
+// (屏幕跑 60Hz 就是 60, 跑 120Hz 就是 120), 高不过屏幕.
+//   - 上限低于屏幕刷新率 (比如 60Hz 屏上选 30): 靠每帧之间睡眠来限
+//   - 上限高于屏幕当前刷新率 (比如屏幕在 60Hz, 选 120): 只能向系统 "申请" 更高的刷新率
+//     (ANativeWindow_setFrameRate, Android 11+). 系统 / 厂商的游戏模式把屏幕锁死在某一档时, 申请不会生效.
+static int64_t mono_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static void apply_frame_rate_vote() {
+#ifdef __ANDROID__
+    // 工程的最低 API 是 22, 这个函数 API 30 才有, 所以运行时查符号
+    typedef int32_t (*SetFrameRateFn)(ANativeWindow*, float, int8_t);
+    static SetFrameRateFn fn = (SetFrameRateFn)dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate");
+    if (fn == nullptr || ::window == NULL) return;
+    // 只在选 90 / 120 时申请; 30 / 60 和 "跟随屏幕" 传 0 (不表态), 免得把整个屏幕拉到低刷新率连累游戏.
+    // (申请是否送达可以在 dumpsys SurfaceFlinger 的图层表里看 bbq-wrapper 那一行的 Frame Rate 列)
+    fn(::window, Demo.fpsCap >= 90 ? (float)Demo.fpsCap : 0.0f, 0 /* COMPATIBILITY_DEFAULT */);
+#endif
+}
+
+// Surface (重) 建好之后调用: 启动参数只在第一次生效; 向系统的申请是挂在 Surface 上的, 每次都要重新申请
+static void frame_rate_on_surface_ready() {
+    static bool fromLaunch = false;
+    if (!fromLaunch) { fromLaunch = true; Demo.fpsCap = g_launch.fps; }
+    apply_frame_rate_vote();
+}
+
+void frame_pace() {
+    static int64_t last = 0;
+    int64_t now = mono_ns();
+    if (Demo.fpsCap > 0 && last != 0) {
+        // 比理论间隔早 1.5ms 醒: 留给下一帧的绘制 + swap 去赶上它该赶的那次垂直同步
+        const int64_t target = last + 1000000000LL / Demo.fpsCap - 1500000LL;
+        if (target > now) {
+            struct timespec ts;
+            ts.tv_sec = (time_t)(target / 1000000000LL);
+            ts.tv_nsec = (long)(target % 1000000000LL);
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+            now = mono_ns();
+        }
+    }
+    last = now;
+}
 
 // ═══════════════════════════════════════════════════
 //  Layout_tick_UI
@@ -217,7 +320,7 @@ void Layout_tick_UI(bool* main_thread_flag) {
     // ═══════════════════════════════════════════
     static const li::TabDesc tabs[5] = {
         { ICON_FA_HOUSE,      "主页" },
-        { ICON_FA_PEN,        "绘制" },
+        { ICON_FA_EYE,        "绘制" },
         { ICON_FA_CROSSHAIRS, "自瞄" },
         { ICON_FA_GEAR,       "设置" },
         { ICON_FA_DROPLET,    "液态玻璃组件" },
@@ -238,7 +341,7 @@ void Layout_tick_UI(bool* main_thread_flag) {
             snprintf(fpsBuf, sizeof(fpsBuf), "%.0f fps", Demo.fpsSmooth);
             struct CardDesc { const char* ico; const char* lbl; const char* val; ImU32 col; };
             const CardDesc cards[4] = {
-                { ICON_FA_CIRCLE_CHECK, "游戏进程", "运行中",                         T.green  },
+                { ICON_FA_GAMEPAD,      "游戏进程", "运行中",                         T.green  },
                 { ICON_FA_HAND_POINTER, "穿透模式", permeate_record ? "开启" : "关闭", permeate_record ? T.green : T.orange },
                 { ICON_FA_GAUGE,        "帧率",     fpsBuf,                           T.accent },
                 { ICON_FA_MEMORY,       "内存",     "正常",                           T.textSecondary },
@@ -260,27 +363,27 @@ void Layout_tick_UI(bool* main_thread_flag) {
 
         // ── Tab 1: 绘制 ──────────────────────
         else if (tab == 1) {
-            li::ToggleRow("box",   L.Row(92.0f), ICON_FA_EYE,          "方框",     &Demo.espBox);
-            li::ToggleRow("bone",  L.Row(92.0f), ICON_FA_SKULL,        "骨骼",     &Demo.espBone);
-            li::ToggleRow("hp",    L.Row(92.0f), ICON_FA_HEART,        "血条",     &Demo.espHealth);
-            li::ToggleRow("dist",  L.Row(92.0f), ICON_FA_LOCATION_CROSSHAIRS, "距离", &Demo.espDistance);
-            li::SliderRow("lw",    L.Row(92.0f), ICON_FA_SLIDERS,      "线宽",     &Demo.espLineWidth, 1.0f, 6.0f, "%.1f");
+            li::ToggleRow("box",   L.Row(92.0f), ICON_FA_VECTOR_SQUARE, "方框",    &Demo.espBox);
+            li::ToggleRow("bone",  L.Row(92.0f), ICON_FA_BONE,         "骨骼",     &Demo.espBone);
+            li::ToggleRow("hp",    L.Row(92.0f), ICON_FA_HEART_PULSE,  "血条",     &Demo.espHealth);
+            li::ToggleRow("dist",  L.Row(92.0f), ICON_FA_RULER_HORIZONTAL, "距离", &Demo.espDistance);
+            li::SliderRow("lw",    L.Row(92.0f), ICON_FA_PEN,          "线宽",     &Demo.espLineWidth, 1.0f, 6.0f, "%.1f");
         }
 
         // ── Tab 2: 自瞄 ──────────────────────
         else if (tab == 2) {
             li::ToggleRow("aim",   L.Row(92.0f), ICON_FA_CROSSHAIRS,   "启用自瞄", &Demo.aimEnable);
             li::ToggleRow("vis",   L.Row(92.0f), ICON_FA_EYE,          "仅可见",   &Demo.aimVisibleOnly);
-            li::SliderRow("fov",   L.Row(92.0f), ICON_FA_BULLSEYE,     "FOV",      &Demo.aimFov, 10.0f, 360.0f, "%.0f");
-            li::SliderRow("smooth",L.Row(92.0f), ICON_FA_WAND_MAGIC_SPARKLES, "平滑", &Demo.aimSmooth, 0.0f, 100.0f, "%.0f");
+            li::SliderRow("fov",   L.Row(92.0f), ICON_FA_CIRCLE_DOT,   "FOV",      &Demo.aimFov, 10.0f, 360.0f, "%.0f");
+            li::SliderRow("smooth",L.Row(92.0f), ICON_FA_BEZIER_CURVE, "平滑",     &Demo.aimSmooth, 0.0f, 100.0f, "%.0f");
         }
 
         // ── Tab 3: 设置 ──────────────────────
         else if (tab == 3) {
             // 防止录屏: 翻转后需要重建 Surface (框架原有逻辑)
-            if (li::ToggleRow("perm", L.Row(92.0f), ICON_FA_HAND_POINTER, "防止录屏", &permeate_record))
+            if (li::ToggleRow("perm", L.Row(92.0f), ICON_FA_VIDEO_SLASH, "防止录屏", &permeate_record))
                 permeate_record_ini = true;
-            li::ToggleRow("safe", L.Row(92.0f), ICON_FA_SHIELD, "安全模式", &Demo.safeMode);
+            li::ToggleRow("safe", L.Row(92.0f), ICON_FA_SHIELD_HALVED, "安全模式", &Demo.safeMode);
 
             // 主题预设 (紫/蓝/绿/红/橙/黑白), 也可以 li::ApplyAccent(任意颜色) 自动推导整套
             static int presetIdx = (g_launch.preset >= 0 && g_launch.preset < (int)li::Preset::Count_) ? g_launch.preset : 0;
@@ -294,6 +397,20 @@ void Layout_tick_UI(bool* main_thread_flag) {
             if (li::Button("quality", L.Row(80.0f), qualityNames[Demo.quality])) {
                 Demo.quality = (Demo.quality + 1) % 3;
                 li::GetConfig().quality = (li::Quality)Demo.quality;
+            }
+            L.Space(6.0f);
+            // 帧率上限: 跟随屏幕 -> 30 -> 60 -> 90 -> 120. 后面跟着实测帧率, 一眼能看出上限有没有生效
+            {
+                static const int caps[5] = { 0, 30, 60, 90, 120 };
+                static char fpsLabel[96];
+                if (Demo.fpsCap == 0) snprintf(fpsLabel, sizeof(fpsLabel), "帧率上限: 跟随屏幕  (当前 %.0f fps)", Demo.fpsSmooth);
+                else snprintf(fpsLabel, sizeof(fpsLabel), "帧率上限: %d  (当前 %.0f fps)", Demo.fpsCap, Demo.fpsSmooth);
+                if (li::Button("fpscap", L.Row(80.0f), fpsLabel)) {
+                    int k = 0;
+                    for (int i = 0; i < 5; ++i) if (caps[i] == Demo.fpsCap) k = i;
+                    Demo.fpsCap = caps[(k + 1) % 5];
+                    apply_frame_rate_vote();
+                }
             }
             L.Space(6.0f);
             if (li::Button("exit", L.Row(80.0f), "退出程序", T.red)) {

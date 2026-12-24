@@ -36,6 +36,9 @@ namespace Touch {
 
     void Upload();
 
+    // 把触摸线程攒下的指针事件喂给 ImGui. 每帧在主线程、ImGui::NewFrame() 之前调用一次.
+    void PumpImGui();
+
     void SetCallBack(const std::function<void(std::vector<Device> *)> &cb);
 
     My_Vector2 Touch2Screen(const My_Vector2 &coord);

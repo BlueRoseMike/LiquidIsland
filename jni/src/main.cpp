@@ -33,11 +33,13 @@ int main(int argc, char *argv[]) {
             android::ANativeWindowCreator::ProcessMirrorDisplay();
         }
         li::NewFrame();           // 清空上一帧玻璃任务 (必须在 ImGui::NewFrame 之前)
+        Touch::PumpImGui();       // 触摸 -> ImGui 指针事件 (必须在 ImGui::NewFrame 之前)
         graphics->NewFrame();
 
         Layout_tick_UI(&flag);
 
         graphics->EndFrame();
+        frame_pace();             // 帧率上限 (设置页可调; 默认跟随屏幕, 不等待)
     }
 
     li::Shutdown();               // GL 上下文销毁前释放玻璃资源

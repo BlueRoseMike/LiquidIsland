@@ -12,6 +12,12 @@
  *       Low    全部不捕获
  *     Vulkan 后端 (ytbl 未初始化) 自动退化为平面绘制, 不会空白
  *
+ * 2026/12/23 修订:
+ *   - ToggleRow 整行可点 (开关两侧的边距不再是死区); 初值为开的开关第一次出现时直接到位
+ *   - 开关 / 滑块 / 按钮随内容透明度淡入淡出 (旧版在透明度 0.5 处从平面画法突变成玻璃画法)
+ *   - SetTab 越界时指示器不再滑出面板; 面板没显示时指示器直接到位
+ *   - 每帧按 Config 重算几何: 运行时改尺寸 / 面板模式立刻生效, 不用再调 SetScreen
+ *
  * 依赖: Dear ImGui, OpenGL ES 3, C++17.  只需要编译 ytbl/ytbl.cpp 和 LiquidIsland/liquid_island.cpp
  *
  * 每帧调用顺序:
@@ -73,6 +79,7 @@ struct Theme {
     ImVec4 cardSurface  = ImVec4(0.12f, 0.09f, 0.20f, 0.30f);
     float  cardBlurDp = 6.0f, cardLensHeightDp = 10.0f, cardLensAmountDp = 12.0f;
     float  cardDispersion = 0.35f;
+    float  cardEdgeAlpha = 0.90f;       // 卡片 / 行 (GlassRect) 的边缘高光强度; 调低 = 描边更柔和
     // Tab 栏
     ImU32 tabBarTint   = IM_COL32(  6,   5,  12, 120);
     ImU32 tabIconOn    = IM_COL32(218, 188, 255, 255);
@@ -102,13 +109,15 @@ void SetBackgroundImage(ImTextureID tex, int widthPx, int heightPx);
 
 // 主题预设: 改强调色 / 极光 / 指示器颜色; Clear 额外把岛/面板/卡片改成透明清玻璃
 // (低底色 + 淡白表面), 其它预设恢复深色磨砂. 模糊/折射/色散参数不动.
-enum class Preset { Purple = 0, Blue, Green, Red, Orange, Mono, Clear, Count_ };
+// Glacier (冰川): 墨蓝玻璃 + 薄荷青强调色 + 青 / 蓝 / 靛 的低饱和极光, 文字换成冷白
+enum class Preset { Purple = 0, Blue, Green, Red, Orange, Mono, Clear, Glacier, Count_ };
 void ApplyPreset(Preset p);                 // 作用于 GetTheme()
 void ApplyAccent(ImU32 accent);             // 用任意一个主色自动推导整套 (深/浅/极光/开关)
 const char* PresetName(Preset p);           // 中文名, 给 UI 用
 
 // 面板出现方式
-//   Floating: 岛常驻顶部; 点岛 -> 屏幕中央弹出悬浮面板 (缩放+淡入弹簧); 再点岛 -> 收回   (默认)
+//   Floating: 岛常驻顶部; 点岛 -> 面板从岛里长出来, 落到屏幕中央; 再点岛 -> 缩回岛里   (默认)
+//             (Config::floatingFromIsland = false 时是旧版动画: 面板在屏幕中央原地缩放 + 淡入淡出)
 //   Morph:    岛本身弹簧形变成面板 (iOS 灵动岛式), 面板顶栏 X 或点岛外收回
 enum class PanelMode { Floating = 0, Morph };
 
@@ -129,6 +138,7 @@ struct Config {
     float tabBarWidthRatio  = 0.092f;
     bool  closeOnTapOutside = false;    // true = 点面板外也收回 (常驻模式默认只靠岛切换)
     bool  showCloseButton   = false;    // true = 面板顶栏右上角显示 X (Morph 模式建议打开)
+    bool  floatingFromIsland = true;    // Floating 模式的开合动画: true = 从岛里展开 / 收回岛里; false = 原地缩放淡入 (旧版)
     bool  enableGlass       = true;     // false = 不初始化 GL 玻璃 (Vulkan 后端时设 false)
     Quality quality         = Quality::High;
     // 形变弹簧 (阻尼比 < 1 会轻微过冲, 就是 "液态" 的弹性)
@@ -164,6 +174,9 @@ void  ShutdownLostContext();   // GL 上下文已经没了才调 (只重置状�
 bool  IsGlassAvailable();
 void  SetScreen(float screenW, float screenH);   // 旋转 / 尺寸变化时
 void  SetFonts(ImFont* textFont, ImFont* iconFont);
+// 可选: 行 / 卡片上的 "标签" 文字单独用一个字体 (比如常规字重), 标题 / 数值 / 按钮仍用 textFont.
+// 两种字重拉开主次. 传 nullptr = 标签也用 textFont (旧行为)
+void  SetLabelFont(ImFont* labelFont);
 Theme&  GetTheme();
 Config& GetConfig();
 float Pt(float v);             // 设计单位 -> 像素

@@ -996,7 +996,45 @@ namespace ImGui {
     }
 
 
-    bool My_Android_LoadSystemFont(float SizePixels) {
+    // UI 用的字符范围.
+    //   mode 0: 全部汉字 (2 万多字, 旧行为; 每个字体的图集和内存都最大)
+    //   mode 1: 拉丁 / 西里尔 / 假名等基础区 + 通用规范汉字 7832 字 + 补字   (默认)
+    //   mode 2: 基础区 + ImGui 自带的 2500 常用简体字 + 补字   (最省, 生僻一点的字会显示成 ?)
+    const ImWchar *My_GetGlyphRanges(int mode) {
+        ImGuiIO &io = ImGui::GetIO();
+        if (mode <= 0) return io.Fonts->GetGlyphRangesChineseFull();
+        static ImVector<ImWchar> ranges[2];
+        ImVector<ImWchar> &out = ranges[mode >= 2 ? 1 : 0];
+        if (out.empty()) {
+            const static char *TextAdded = "\u2122""骼瞄狙盔弩嗯帧瞬掷屏屉霰柯匣";
+            ImFontGlyphRangesBuilder builder;
+            constexpr ImWchar Ranges[]{
+                    0x0020, 0x00FF, // Basic Latin
+                    0x0100, 0x024F, // Latin Extended-A + Latin Extended-B
+                    0x0300, 0x03FF, // Combining Diacritical Marks + Greek/Coptic
+                    0x0400, 0x052F, // Cyrillic + Cyrillic Supplement
+                    0x0600, 0x06FF, // Arabic
+                    0x0E00, 0x0E7F, // Thai
+                    0x2DE0, 0x2DFF, // Cyrillic Extended-A
+                    0x2000, 0x206F, // General Punctuation
+                    0x3000, 0x30FF, // CJK Symbols and Punctuations, Hiragana, Katakana
+                    0x31F0, 0x31FF, // Katakana Phonetic Extensions
+                    0xFF00, 0xFFEF, // Half-width characters
+                    0xA640, 0xA69F, // Cyrillic Extended-B
+                    0x3131, 0x3163, // Korean alphabets
+                    0
+            };
+            builder.AddRanges(Ranges);
+            if (mode >= 2) builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+            else           builder.AddRanges(GetGlyphRangesChineseSimplifiedOfficial());
+            builder.AddText(TextAdded);
+            builder.BuildRanges(&out);
+        }
+        return out.Data;
+    }
+
+    bool My_Android_LoadSystemFont(float SizePixels, const ImWchar *glyph_ranges) {
+        SystemFont = NULL;   // 上下文重建后旧指针已经失效
         char path[64]{0};
         char *filename = nullptr;
         const char *fontPath[] = {
@@ -1021,43 +1059,13 @@ namespace ImGui {
             }
         }
 
-        const static char *TextAdded = "\u2122""骼瞄狙盔弩嗯帧瞬掷屏屉霰柯匣";
-        ImGuiIO &io = ImGui::GetIO();
-        
-        static ImVector<ImWchar> ranges;
-        if (ranges.empty()) {
-            ImFontGlyphRangesBuilder builder;
-            constexpr ImWchar Ranges[]{
-                    0x0020, 0x00FF, // Basic Latin
-                    0x0100, 0x024F, // Latin Extended-A + Latin Extended-B
-                    0x0300, 0x03FF, // Combining Diacritical Marks + Greek/Coptic
-                    0x0400, 0x052F, // Cyrillic + Cyrillic Supplement
-                    0x0600, 0x06FF, // Arabic
-                    0x0E00, 0x0E7F, // Thai
-                    0x2DE0, 0x2DFF, // Cyrillic Extended-A
-                    0x2000, 0x206F, // General Punctuation
-                    0x3000, 0x30FF, // CJK Symbols and Punctuations, Hiragana, Katakana
-                    0x31F0, 0x31FF, // Katakana Phonetic Extensions
-                    0xFF00, 0xFFEF, // Half-width characters
-                    //0x4E00, 0x9FAF, // CJK Ideograms
-                    0xA640, 0xA69F, // Cyrillic Extended-B
-                    0x3131, 0x3163, // Korean alphabets
-                    //  0xAC00, 0xD7A3, // Korean characters
-                    0
-            };
-            builder.AddRanges(Ranges);
-            //builder.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-            builder.AddRanges(GetGlyphRangesChineseSimplifiedOfficial());
-            builder.AddText(TextAdded);
-            builder.BuildRanges(&ranges);
-        }
-        
+        // 旧版在这里拼好了 "基础区 + 通用规范汉字" 的范围, 却没用上, 实际传的是全部汉字 (2 万多字).
+        // 现在范围由调用方给 (见 My_GetGlyphRanges), 不给就用 7832 字那一档.
         ImFontConfig config;
         config.FontDataOwnedByAtlas = false;
         config.SizePixels = SizePixels;
-        //config.GlyphRanges = ranges.Data;
         config.OversampleH = 1;
-        SystemFont = My_AddFontFromFileTTF(path, 0, &config, io.Fonts->GetGlyphRangesChineseFull());
+        SystemFont = My_AddFontFromFileTTF(path, 0, &config, glyph_ranges ? glyph_ranges : My_GetGlyphRanges(1));
         return SystemFont != NULL;
     }
 
@@ -1065,7 +1073,7 @@ namespace ImGui {
 
     ImFont* My_AddFontFromFileTTF(const char* filename, float size_pixels, const ImFontConfig* font_cfg_template, const ImWchar* glyph_ranges) {
         ImGuiIO &io = ImGui::GetIO();
-        IM_ASSERT(!Locked && "Cannot modify a locked ImFontAtlas between NewFrame() and EndFrame/Render()!");
+        IM_ASSERT(!io.Fonts->Locked && "Cannot modify a locked ImFontAtlas between NewFrame() and EndFrame/Render()!");
         size_t data_size = 0;
         void* data = ImFileLoadToMemory(filename, "rb", &data_size, 0);
         if (!data) {

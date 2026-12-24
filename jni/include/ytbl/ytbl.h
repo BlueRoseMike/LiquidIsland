@@ -6,6 +6,11 @@
  *   - LiquidDialog 按钮文字可配置; LiquidButton 文字颜色不再被主题静默覆盖
  *   - LiquidSlider 去掉无意义的 union
  *   - 各组件可指定 ImFont* (为空则用 ImGui::GetFont())
+ * 2026/12/23 修订:
+ *   - LiquidToggle 整个点击区都能点 (旧版只有落在拇指上才有反应, 轨道其余部分是死区)
+ *   - "按住不动 2 秒视为松手" 的保险改成按累计位移判断 (旧版按单帧位移, 慢拖会被当成不动而打断)
+ *   - GlassParams::alpha 现在连表面色一起淡 (旧版表面色不跟 alpha, 淡入第一帧就有四成不透明)
+ *   - LiquidButton / LiquidToggle / LiquidSlider 增加 alpha (整体透明度) 和 enabled (false = 只画不收输入)
  */
 #pragma once
 
@@ -197,6 +202,8 @@ struct LiquidButton {
     int clickCount = 0;
     bool wasPressed = false;
     float textSizeSp = 16.0f;
+    float alpha = 1.0f;             // 整体透明度 (淡入淡出用)
+    bool enabled = true;            // false = 只画不收输入
 
     InteractiveHighlight highlight;
 
@@ -218,7 +225,11 @@ struct LiquidToggle {
     bool touchActive = false;
     bool didDrag = false;
     float lastRawX = 0.0f;
+    float downRawX = 0.0f;          // 按下时的 x (判断是点还是拖)
+    float holdAnchorX = 0.0f;       // "按住不动" 计时的参考点
     float heldSince = -1.0f;
+    float alpha = 1.0f;             // 整体透明度 (淡入淡出用)
+    bool enabled = true;            // false = 只画不收输入
 
     DampedDragAnimation animation{0.0f, 0.0f, 1.0f, 0.001f, 1.0f, 1.5f};
 
@@ -247,8 +258,11 @@ struct LiquidSlider {
     bool dragging = false;
     bool didDrag = false;
     float lastRawX = 0.0f;
+    float holdAnchorX = 0.0f;       // "按住不动" 计时的参考点
     bool trackTapPending = false;
     float heldSince = -1.0f;
+    float alpha = 1.0f;             // 整体透明度 (淡入淡出用)
+    bool enabled = true;            // false = 只画不收输入
 
     DampedDragAnimation animation{0.5f, 0.0f, 1.0f, 0.001f, 1.0f, 1.5f};
 
@@ -307,6 +321,7 @@ struct LiquidBottomTabs {
     bool gestureMoved = false;
     float lastRawX = 0.0f;
     float gestureDownX = 0.0f, gestureDownY = 0.0f;
+    float holdAnchorX = 0.0f, holdAnchorY = 0.0f;   // "按住不动" 计时的参考点
     float rawDragOffsetPx = 0.0f;
     float heldSince = -1.0f;
     bool panelOffsetActive = false;

@@ -35,7 +35,9 @@ struct State {
 
     // 动画
     ytbl::SpringFloat open{0.0f, 0.80f, 230.0f, 0.0005f};
-    ytbl::SpringFloat tabPos{0.0f, 0.82f, 300.0f, 0.0005f};
+    ytbl::SpringFloat tabPos{0.0f, 0.78f, 360.0f, 0.0005f};
+    float pageT = 1.0f;       // 换页过渡进度 0..1 (1 = 没在过渡)
+    float pageDir = 0.0f;     // 新一页从哪边进来: +1 从下 (切到更靠下的 Tab), -1 从上
     ytbl::InteractiveHighlight islandPress;
     bool  islandHeld = false;
     double time = 0.0;        // double: float 累加一天左右精度就不够一帧的 dt, 极光 / 呼吸点会卡
@@ -45,6 +47,7 @@ struct State {
     // 逻辑状态
     bool wantOpen = false;
     bool clearMode = false;   // Clear 预设生效中 (ApplyAccent 只换按钮色)
+    Preset preset = Preset::Glacier;   // 最近一次 ApplyPreset 的预设 (GetPreset 用)
     int  tab = 0;
     int  tabCount = 0;        // 上一次 BeginIsland 的 Tab 数 (0 = 还没画过)
     ImTextureID bgTex = 0;    // 面板背景图
@@ -60,8 +63,8 @@ struct State {
     bool  inIsland = false;
     bool  clipPushed = false;  // 开合动画途中把面板内容裁在玻璃体内
     ImDrawList* dl = nullptr;
-    float ca = 0.0f;          // 内容透明度
-    float cornerPx = 0.0f;
+    float ca = 0.0f;          // 内容透明度 (含换页过渡)
+    float bodyCa = 0.0f;      // 面板本身的内容透明度 (不含换页过渡)
     IslandState st;
 
     // 组件持久状态 (按 ImGuiID)
@@ -72,6 +75,9 @@ struct State {
 
 State& S() {
     static State s;
+    // 默认主题: 冰川. 套件的任何接口第一次被调用时套上 (只做一次), 所以在 Init() 之前改的主题不会被它冲掉
+    static bool themed = false;
+    if (!themed) { themed = true; ApplyPreset(Preset::Glacier); }
     return s;
 }
 
@@ -112,6 +118,53 @@ void RadialGlow(ImDrawList* dl, const ImVec2& c, float R, ImU32 col, float cente
         dl->PrimWriteIdx((ImDrawIdx)base);
         dl->PrimWriteIdx((ImDrawIdx)(base + 1 + i));
         dl->PrimWriteIdx((ImDrawIdx)(base + 1 + ((i + 1) % segs)));
+    }
+}
+
+// 柔和外阴影: 圆角矩形向外渐隐到透明. 用顶点色做渐变 (GPU 线性插值), 没有分层的台阶;
+// 而且只画 "内部一层 + 外面一圈", 不像旧版要叠 5 层整块面板大小的矩形 (少 4 层全面板的混合).
+//   a0 = 矩形内部和贴边处的不透明度; 向外按 (1-d)^1.8 衰减, 到 radius 处为 0
+void SoftShadow(ImDrawList* dl, const ImRect& r, float corner, float radius, float a0) {
+    const float w = r.GetWidth(), h = r.GetHeight();
+    if (a0 <= 0.003f || radius < 0.5f || w < 1.0f || h < 1.0f) return;
+    float c = corner;
+    const float maxC = (w < h ? w : h) * 0.5f;
+    if (c > maxC) c = maxC;
+    if (c < 0.0f) c = 0.0f;
+    const int RINGS = 6;            // 衰减曲线分 6 段线性
+    const int SEG = 8;              // 每个圆角 8 段
+    const int N = 4 * (SEG + 1);    // 每一圈的顶点数
+    const ImVec2 uv = dl->_Data->TexUvWhitePixel;
+    // 四个圆角的圆心和起始角 (屏幕坐标 y 向下; 顺序: 左上 -> 右上 -> 右下 -> 左下)
+    const ImVec2 cc[4] = { ImVec2(r.Min.x + c, r.Min.y + c), ImVec2(r.Max.x - c, r.Min.y + c),
+                           ImVec2(r.Max.x - c, r.Max.y - c), ImVec2(r.Min.x + c, r.Max.y - c) };
+    const float startAngle[4] = { IM_PI, IM_PI * 1.5f, 0.0f, IM_PI * 0.5f };
+    dl->PrimReserve(N * 3 + RINGS * N * 6, 1 + (RINGS + 1) * N);
+    const unsigned int base = dl->_VtxCurrentIdx;
+    dl->PrimWriteVtx(r.GetCenter(), uv, IM_COL32(0, 0, 0, (int)(255.0f * Clamp01(a0) + 0.5f)));
+    for (int ring = 0; ring <= RINGS; ++ring) {
+        const float d = (float)ring / (float)RINGS;
+        const float a = Clamp01(a0) * powf(1.0f - d, 1.8f);
+        const ImU32 col = IM_COL32(0, 0, 0, (int)(255.0f * a + 0.5f));
+        const float rad = c + radius * d;
+        for (int k = 0; k < 4; ++k)
+            for (int sgm = 0; sgm <= SEG; ++sgm) {
+                const float ang = startAngle[k] + (IM_PI * 0.5f) * (float)sgm / (float)SEG;
+                dl->PrimWriteVtx(ImVec2(cc[k].x + cosf(ang) * rad, cc[k].y + sinf(ang) * rad), uv, col);
+            }
+    }
+    for (int i = 0; i < N; ++i) {                       // 内部: 以中心点为顶点的扇形
+        dl->PrimWriteIdx((ImDrawIdx)base);
+        dl->PrimWriteIdx((ImDrawIdx)(base + 1 + i));
+        dl->PrimWriteIdx((ImDrawIdx)(base + 1 + (i + 1) % N));
+    }
+    for (int ring = 0; ring < RINGS; ++ring) {          // 相邻两圈之间的环带
+        const unsigned int in0 = base + 1 + ring * N, out0 = in0 + N;
+        for (int i = 0; i < N; ++i) {
+            const int j = (i + 1) % N;
+            dl->PrimWriteIdx((ImDrawIdx)(in0 + i)); dl->PrimWriteIdx((ImDrawIdx)(out0 + i)); dl->PrimWriteIdx((ImDrawIdx)(out0 + j));
+            dl->PrimWriteIdx((ImDrawIdx)(in0 + i)); dl->PrimWriteIdx((ImDrawIdx)(out0 + j)); dl->PrimWriteIdx((ImDrawIdx)(in0 + j));
+        }
     }
 }
 
@@ -200,7 +253,14 @@ void Icon(ImDrawList* dl, const char* icon, const ImVec2& c, float sizePx, ImU32
     if (!icon || !icon[0] || sizePx < 1.0f) return;
     ImFont* f = IF();
     const ImVec2 ts = f->CalcTextSizeA(sizePx, FLT_MAX, 0.0f, icon);
-    dl->AddText(f, sizePx, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), col, icon);
+    // 图标字体合并在文字字体里, 和文字共用一条基线, 但图标的视觉中心比 "一行文字的中线" 高:
+    // 按行高居中画出来, 所有图标都偏上约一成 (Tab 图标在指示器里上窄下宽, 行图标比标签高一截).
+    // 用实心圆 U+F111 (占满图标的字框) 量出这个偏差再补回去; 量的是字体本身, 换文字字体也不用改.
+    float bias = 0.0f;   // 占字号的比例, 正 = 往下
+    if (f->FontSize > 0.0f)
+        if (const ImFontGlyph* g = f->FindGlyphNoFallback((ImWchar)0xF111))
+            bias = 0.5f - (g->Y0 + g->Y1) * 0.5f / f->FontSize;
+    dl->AddText(f, sizePx, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f + bias * sizePx), col, icon);
 }
 
 // ---------------------------------------------------------------------------
@@ -244,20 +304,23 @@ void SetAccentFamily(Theme& T, ImU32 accent, ImU32 deep, ImU32 soft, ImU32 a0, I
 
 const char* PresetName(Preset p) {
     switch (p) {
-        case Preset::Purple: return "主题: 紫";
-        case Preset::Blue:   return "主题: 蓝";
-        case Preset::Green:  return "主题: 绿";
-        case Preset::Red:    return "主题: 红";
-        case Preset::Orange: return "主题: 橙";
-        case Preset::Mono:   return "主题: 黑白";
-        case Preset::Clear:  return "主题: 白透明玻璃";
-        case Preset::Glacier: return "主题: 冰川";
-        default:             return "主题";
+        case Preset::Purple:  return "紫";
+        case Preset::Blue:    return "蓝";
+        case Preset::Green:   return "绿";
+        case Preset::Red:     return "红";
+        case Preset::Orange:  return "橙";
+        case Preset::Mono:    return "黑白";
+        case Preset::Clear:   return "白透明玻璃";
+        case Preset::Glacier: return "冰川";
+        default:              return "";
     }
 }
 
+Preset GetPreset() { return S().preset; }
+
 void ApplyPreset(Preset p) {
     Theme& T = S().theme;
+    S().preset = ((int)p >= 0 && (int)p < (int)Preset::Count_) ? p : Preset::Purple;
     // 玻璃底色 / 表面 先恢复默认 (深色磨砂), Clear 再覆盖
     {
         const Theme d;
@@ -271,6 +334,7 @@ void ApplyPreset(Preset p) {
         T.tabIconOff     = d.tabIconOff;
         T.trackArgb      = d.trackArgb;
         T.cardEdgeAlpha  = d.cardEdgeAlpha;
+        T.flatIsland     = d.flatIsland;     T.flatPanel     = d.flatPanel;      T.flatCard = d.flatCard;
     }
     T.auroraAlpha = 0.60f;
     switch (p) {
@@ -299,10 +363,13 @@ void ApplyPreset(Preset p) {
             SetAccentFamily(T, Rgb(230, 230, 240), Rgb(80, 80, 95), Rgb(255, 255, 255),
                             Rgb(200, 200, 220), Rgb(140, 140, 170), Rgb(255, 255, 255));
             T.auroraAlpha = 0.35f;
+            // 开关 / 滑块用中灰: 强调色接近纯白, 拿它当 "开" 的轨道色的话白拇指就看不见了
+            T.toggleAccentArgb = 0xFF9C9CA8;
+            T.sliderAccentArgb = 0xFF9C9CA8;
             break;
         case Preset::Clear:
             // 白透明清玻璃 (ytbl DrawPanel 的配方: 几乎无底色, 淡白表面, 靠折射 + 边缘高光出玻璃感)
-            // 岛 / 面板 / 卡片 / Tab 指示器 / 极光 全白; 只有 按钮 / 开关 / 滑块 / 呼吸点 / 激活图标 用强调色 (默认浅蓝)
+            // 岛 / 面板 / Tab 指示器 / 极光 全白; 卡片 / 行 / 按钮 / 开关 / 滑块 / 呼吸点 / 激活图标 用强调色 (默认浅蓝)
             SetAccentFamily(T, Rgb(90, 174, 255), Rgb(255, 255, 255), Rgb(255, 255, 255),
                             Rgb(255, 255, 255), Rgb(220, 235, 255), Rgb(255, 255, 255));
             T.tabIconOn      = Rgb(90, 174, 255);
@@ -316,6 +383,7 @@ void ApplyPreset(Preset p) {
             T.cardSurface    = ImVec4(90 / 255.0f, 174 / 255.0f, 1.0f, 0.20f);
             T.tabBarTint     = IM_COL32(255, 255, 255, 30);
             T.auroraAlpha    = 0.25f;
+            T.trackArgb      = 0xFF687486;   // 浅色玻璃上半透明的轨道看不清: 用不透明的石板灰
             // 文字: 白 + 细投影 (浅色玻璃上保证可读)
             T.textPrimary    = IM_COL32(245, 248, 255, 255);
             T.textSecondary  = IM_COL32(215, 225, 245, 255);
@@ -330,7 +398,7 @@ void ApplyPreset(Preset p) {
             SetAccentFamily(T, Rgb(48, 213, 192), Rgb(13, 104, 110), Rgb(160, 240, 228),
                             Rgb(32, 214, 190), Rgb(38, 104, 214), Rgb(104, 112, 232));
             T.auroraAlpha    = 0.42f;
-            T.trackArgb      = 0x5C6E8096;   // 开关 / 滑块的轨道: 中性灰换成蓝灰
+            T.trackArgb      = 0x806E8096;   // 开关 / 滑块的轨道: 中性灰换成蓝灰
             T.tabIconOn      = Rgb(214, 255, 247);
             T.tabIconOff     = IM_COL32(104, 126, 150, 215);
             T.tabBarTint     = IM_COL32(3, 8, 14, 125);
@@ -345,8 +413,12 @@ void ApplyPreset(Preset p) {
             T.cardEdgeAlpha  = 0.55f;                          // 卡片描边别那么白那么硬
             T.textPrimary    = IM_COL32(232, 244, 250, 255);
             T.textSecondary  = IM_COL32(146, 170, 192, 255);
-            T.textMuted      = IM_COL32( 92, 112, 134, 255);
+            T.textMuted      = IM_COL32(112, 134, 158, 255);
             T.buttonText     = IM_COL32(236, 253, 250, 255);   // 半透明薄荷玻璃叠在墨蓝上其实是深青, 用浅字
+            // 平面回退 (Low / Vulkan) 也用墨蓝, 和玻璃档看起来是同一个主题 (默认值是偏紫的黑)
+            T.flatIsland     = IM_COL32( 6, 12, 20, 246);
+            T.flatPanel      = IM_COL32( 7, 14, 23, 244);
+            T.flatCard       = IM_COL32(13, 26, 39, 215);
             break;
     }
     if (p != Preset::Clear) S().clearMode = false;
@@ -409,31 +481,21 @@ void SetScreen(float screenW, float screenH) {
     s.mw = c.expandedWidthPt * s.pt;
     if (s.mw > screenW - margin * 2.0f) s.mw = screenW - margin * 2.0f;
     s.mh = c.expandedHeightPt * s.pt;
-    if (c.panelMode == PanelMode::Floating) {
-        // 悬浮面板居中; 岛放在 屏幕上边 和 面板上边 的正中间
-        if (s.mh > screenH - margin * 2.0f) s.mh = screenH - margin * 2.0f;
-        if (s.mw < s.iw) s.mw = s.iw;
+    // 面板在屏幕上居中. 岛固定在挖孔处 (notchCenterYRatio, 上面 s.icy 已按它算好):
+    // 竖屏时面板离岛远一些, "从岛里展开" 的动画会把两者连起来
+    if (s.mh > screenH - margin * 2.0f) s.mh = screenH - margin * 2.0f;
+    if (s.mw < s.iw) s.mw = s.iw;
+    if (s.mh < s.ih) s.mh = s.ih;
+    float panelTop = (screenH - s.mh) * 0.5f;
+    // 面板太高、顶到岛的时候往下让, 不和岛重叠
+    const float islandBottom = s.icy + s.ih * 0.5f;
+    if (panelTop < islandBottom + margin) {
+        panelTop = islandBottom + margin;
+        if (panelTop + s.mh > screenH - margin) s.mh = screenH - margin - panelTop;
         if (s.mh < s.ih) s.mh = s.ih;
-        float panelTop = (screenH - s.mh) * 0.5f;
-        float icy = panelTop * 0.5f;
-        if (icy < s.ih * 0.5f + minTop) icy = s.ih * 0.5f + minTop;
-        // 岛太高放不下时, 面板往下让, 不和岛重叠
-        const float islandBottom = icy + s.ih * 0.5f;
-        if (panelTop < islandBottom + margin) {
-            panelTop = islandBottom + margin;
-            if (panelTop + s.mh > screenH - margin) s.mh = screenH - margin - panelTop;
-            if (s.mh < s.ih) s.mh = s.ih;
-        }
-        s.icy = icy;
-        s.mx = screenW * 0.5f - s.mw * 0.5f;
-        s.my = panelTop;
-    } else {
-        if (s.mh > screenH - islandTop - margin) s.mh = screenH - islandTop - margin;
-        if (s.mw < s.iw) s.mw = s.iw;
-        if (s.mh < s.ih) s.mh = s.ih;
-        s.mx = screenW * 0.5f - s.mw * 0.5f;
-        s.my = islandTop;
     }
+    s.mx = screenW * 0.5f - s.mw * 0.5f;
+    s.my = panelTop;
     s.st.pt = s.pt;
 }
 
@@ -451,26 +513,32 @@ bool Init(float screenW, float screenH, ImFont* textFont, ImFont* iconFont) {
     s.buttons.clear();
     s.islandHeld = false;
     s.islandPress.Cancel();
+    // 主题不在这里动: 默认的冰川在 S() 里只套一次, 运行时改过的主题在 Surface 重建后保持不变
     s.inited = true;
     return ok;
 }
 
-void Shutdown() {
-    State& s = S();
-    if (ytbl::IsInitialized()) ytbl::Shutdown();
+namespace {
+// 字体和背景图都属于即将销毁的那个 ImGui / GL 上下文: 指针不能留着.
+// 重建后 Init() 会重新给文字 / 图标字体, 标签字体和背景图要调用方自己再设一次 (见头文件)
+void DropContextObjects(State& s) {
     s.toggles.clear();
     s.sliders.clear();
     s.buttons.clear();
+    s.textFont = s.iconFont = s.labelFont = nullptr;
+    s.bgTex = 0;
     s.inited = false;
+}
+}
+
+void Shutdown() {
+    if (ytbl::IsInitialized()) ytbl::Shutdown();
+    DropContextObjects(S());
 }
 
 void ShutdownLostContext() {
-    State& s = S();
     ytbl::ShutdownLostContext();
-    s.toggles.clear();
-    s.sliders.clear();
-    s.buttons.clear();
-    s.inited = false;
+    DropContextObjects(S());
 }
 
 void NewFrame() {
@@ -485,6 +553,8 @@ void SetTab(int index) {
     State& s = S();
     if (index < 0) index = 0;
     if (s.tabCount > 0 && index > s.tabCount - 1) index = s.tabCount - 1;   // 还没画过时由 BeginIsland 兜底
+    // 面板开着时换页: 新一页淡入 + 从指示器滑过来的方向滑进来 (见 BeginIsland)
+    if (index != s.tab && s.ca > 0.01f) { s.pageDir = index > s.tab ? 1.0f : -1.0f; s.pageT = 0.0f; }
     s.tab = index;
     if (s.ca <= 0.01f) s.tabPos.SnapTo((float)index);   // 面板没显示: 指示器直接到位, 不用滑
     else               s.tabPos.AnimateTo((float)index);
@@ -546,7 +616,7 @@ void GlassRect(ImDrawList* dl, const ImRect& r, float cornerPx,
 // ---------------------------------------------------------------------------
 namespace {
 
-// 岛 / 面板 的玻璃体. t: 0 = 岛参数 .. 1 = 面板参数 (形变模式中间值插值)
+// 岛 / 面板 的玻璃体. t: 0 = 岛参数 .. 1 = 面板参数 (开合动画途中取中间值)
 void DrawBodyGlass(ImDrawList* dl, const ImRect& rect, float corner, float t, float alpha,
                    float pressP, const ImVec2& pressPos, float shadowP) {
     State& s = S();
@@ -556,19 +626,16 @@ void DrawBodyGlass(ImDrawList* dl, const ImRect& rect, float corner, float t, fl
     if (BigGlass()) {
         // 外阴影 (面板展开时压暗游戏画面)
         if (shadowP > 0.01f && T.panelShadowAlpha > 0.001f) {
-            const float radius = Dp(24.0f);
-            const int layers = 5;
-            for (int layer = layers; layer >= 1; --layer) {
-                const float expand = radius * (float)layer / (float)layers;
-                float weight = (float)(layers - layer + 1) / (float)(layers + 1);
-                weight *= weight;
-                const float a = T.panelShadowAlpha * weight * shadowP * alpha;
-                dl->AddRectFilled(ImVec2(rect.Min.x - expand, rect.Min.y - expand + Dp(4.0f)),
-                                  ImVec2(rect.Max.x + expand, rect.Max.y + expand + Dp(4.0f)),
-                                  IM_COL32(0, 0, 0, (int)(255.0f * a)), corner + expand);
-            }
+            // 贴边处的不透明度取旧版 "5 层叠加" 合成后的值, 整体压暗程度不变; 只是把台阶换成平滑渐变
+            static const float layerWeight[5] = { 25.0f / 36.0f, 16.0f / 36.0f, 9.0f / 36.0f, 4.0f / 36.0f, 1.0f / 36.0f };
+            const float k = T.panelShadowAlpha * shadowP * alpha;
+            float through = 1.0f;
+            for (float lw : layerWeight) through *= 1.0f - Clamp01(k * lw);
+            SoftShadow(dl, ImRect(ImVec2(rect.Min.x, rect.Min.y + Dp(4.0f)), ImVec2(rect.Max.x, rect.Max.y + Dp(4.0f))),
+                       corner, Dp(24.0f), 1.0f - through);
         }
-        Aurora(dl, rect, corner, alpha);
+        // 岛只有 99pt 高, 光斑会整个飘到计数的数字底下 (红字压在蓝光上对比度掉一半): 岛上的极光压到六成, 面板不变
+        Aurora(dl, rect, corner, alpha * Lerpf(0.6f, 1.0f, t));
         ytbl::GlassParams g;
         g.shape = ytbl::GlassShape(corner);
         g.effects.SetVibrancyEnabled(true);
@@ -614,7 +681,7 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
     const Config& C = s.cfg;
     IM_ASSERT(!s.inIsland && "BeginIsland/EndIsland 不匹配");
     s.inIsland = true;
-    // 每帧按当前 Config 重算一次几何 (只是几十次浮点运算): 运行时改 GetConfig() 里的尺寸 / 模式立刻生效
+    // 每帧按当前 Config 重算一次几何 (只是几十次浮点运算): 运行时改 GetConfig() 里的尺寸立刻生效
     if (!s.inited || s.sw < 1.0f || s.sh < 1.0f) {
         const ImVec2 ds = ImGui::GetIO().DisplaySize;
         SetScreen(ds.x, ds.y);
@@ -647,38 +714,38 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
     s.open.AnimateTo(s.wantOpen ? 1.0f : 0.0f);
     s.open.Step(dt);
     s.tabPos.Step(dt);
+    if (s.pageT < 1.0f) { s.pageT += dt / 0.18f; if (s.pageT > 1.0f) s.pageT = 1.0f; }
     if (s.islandPress.IsAnimating() || s.islandPress.IsHighlightVisible()) s.islandPress.Step(dt);
 
-    const bool floating = (C.panelMode == PanelMode::Floating);
     const float p = Clampf(s.open.value, -0.04f, 1.08f);   // 允许轻微过冲
     const float p01 = Clamp01(p);
-    // 内容透明度 / 岛上内容透明度
-    // Floating 模式默认 "从岛里展开": 岛留在原地, 面板玻璃体从岛的矩形形变到屏幕中央的面板矩形
-    const bool fromIsland = floating && C.floatingFromIsland;
-    // 内容透明度: 形变类动画里, 玻璃体长到一半多内容才淡入 (收回时内容先淡出, 再缩回去)
-    const float ca = (floating && !fromIsland) ? Clamp01(p * 1.6f) : Clamp01((p01 - 0.55f) / 0.45f);
-    const float ia = floating ? 1.0f : 1.0f - Clamp01(p01 / 0.30f);
+    // 默认 "从岛里展开": 岛留在原地, 面板玻璃体从岛的矩形形变到屏幕中央的面板矩形
+    const bool fromIsland = C.floatingFromIsland;
+    // 内容透明度: 从岛里展开时玻璃体长到一半内容才开始淡入, 长到九成时已经全显 (最后那一小段只是玻璃在落定;
+    // 旧版要等弹簧走完才全显, 字一直是虚的). 收回时内容先淡出, 再缩回去. 原地缩放那档快速淡入
+    const float ca = !fromIsland ? Clamp01(p * 1.6f) : Clamp01((p01 - 0.50f) / 0.40f);
     s.ca = ca;
+    s.bodyCa = ca;
 
     // ---- 几何 ----
     const ImVec2 cMin(s.icx - s.iw * 0.5f, s.icy - s.ih * 0.5f);
     const ImVec2 cMax(s.icx + s.iw * 0.5f, s.icy + s.ih * 0.5f);
-    const float pressP = s.islandPress.GetPressProgress() * ia;
+    const float pressP = s.islandPress.GetPressProgress();
     ImRect islandRect, panelRect;
     float islandCorner = s.ih * 0.5f;
     float panelCorner = C.expandedCornerPt * s.pt;
     float panelAlpha = 1.0f;
-    if (floating) {
+    {
         ImVec2 a = cMin, b = cMax;
         if (pressP > 0.001f) ScaleRect(a, b, 1.0f - 0.05f * pressP);
         islandRect = ImRect(a, b);
         if (fromIsland) {
             // 面板: 从岛的矩形形变到 SetScreen 算好的面板矩形 (位置 / 大小 / 圆角一起插值, 弹簧可过冲).
-            // 贴近岛的最后一小段才淡掉 —— 那时它的形状和玻璃参数已经和岛一样, 叠在岛上看不出消失
+            // 贴近岛的最后一小段才淡掉 —— 那时它只比岛大一圈, 而且压在岛的下面 (见下面的绘制顺序), 看不出消失
             const ImVec2 eMin(s.mx, s.my), eMax(s.mx + s.mw, s.my + s.mh);
             panelRect = ImRect(LerpV(cMin, eMin, p), LerpV(cMax, eMax, p));
             panelCorner = Lerpf(s.ih * 0.5f, C.expandedCornerPt * s.pt, p01);
-            panelAlpha = Clamp01(p01 / 0.10f);
+            panelAlpha = Clamp01(p01 / 0.05f);
         } else {
             // 旧版: 屏幕居中, 弹簧缩放 0.86 -> 1 (可过冲), 透明度快速淡入
             const float sc = Lerpf(0.86f, 1.0f, p);
@@ -687,29 +754,18 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
             panelRect = ImRect(ImVec2(pc.x - pw * 0.5f, pc.y - ph * 0.5f), ImVec2(pc.x + pw * 0.5f, pc.y + ph * 0.5f));
             panelAlpha = Clamp01(p * 1.8f);
         }
-    } else {
-        // 形变: 岛 <-> 面板
-        const ImVec2 eMin(s.mx, s.my);
-        const ImVec2 eMax(s.mx + s.mw, s.my + s.mh);
-        ImVec2 a = LerpV(cMin, eMin, p), b = LerpV(cMax, eMax, p);
-        if (pressP > 0.001f) ScaleRect(a, b, 1.0f - 0.05f * pressP);
-        islandRect = panelRect = ImRect(a, b);
-        islandCorner = panelCorner = Lerpf(s.ih * 0.5f, C.expandedCornerPt * s.pt, p01);
     }
-    s.cornerPx = panelCorner;
     const ImVec2 pressPos(s.islandPress.GetPointerX(), s.islandPress.GetPointerY());
 
-    // ---- 玻璃体 ----
-    if (floating) {
-        DrawBodyGlass(dl, islandRect, islandCorner, 0.0f, 1.0f, pressP, pressPos, 0.0f);
-        if (fromIsland) {
-            if (panelAlpha > 0.002f) DrawBodyGlass(dl, panelRect, panelCorner, p01, panelAlpha, 0.0f, pressPos, p01);
-        } else if (p > 0.01f) {
-            DrawBodyGlass(dl, panelRect, panelCorner, 1.0f, panelAlpha, 0.0f, pressPos, p01);
-        }
-    } else {
-        DrawBodyGlass(dl, panelRect, panelCorner, p01, 1.0f, pressP, pressPos, p01);
+    // ---- 玻璃体: 展开的面板 + 常驻的岛 ----
+    // 先画面板、后画岛: 面板是从岛的底下涌出来 / 缩回去的, 岛的轮廓和数字全程清楚.
+    // (旧版反过来, 开合的头尾几帧岛被半透明的面板盖住, 透过面板看到的是一个被折射糊掉的岛)
+    if (fromIsland) {
+        if (panelAlpha > 0.002f) DrawBodyGlass(dl, panelRect, panelCorner, p01, panelAlpha, 0.0f, pressPos, p01);
+    } else if (p > 0.01f) {
+        DrawBodyGlass(dl, panelRect, panelCorner, 1.0f, panelAlpha, 0.0f, pressPos, p01);
     }
+    DrawBodyGlass(dl, islandRect, islandCorner, 0.0f, 1.0f, pressP, pressPos, 0.0f);
 
     const ImRect& rect = panelRect;
     const float w = rect.GetWidth(), h = rect.GetHeight();
@@ -733,11 +789,11 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
         dl->PopClipRect();
     }
 
-    // ---- 岛上内容: 呼吸点 + 文字 + 菜单/关闭图标 ----
-    if (ia > 0.01f) {
+    // ---- 岛上内容: 计数, 或 呼吸点 + 文字 + 菜单/关闭图标 (岛常驻, 一直可见) ----
+    {
         const float cx = (islandRect.Min.x + islandRect.Max.x) * 0.5f;
         const float cy = (islandRect.Min.y + islandRect.Max.y) * 0.5f;
-        const bool showClose = floating && p01 > 0.5f;
+        const bool showClose = p01 > 0.5f;
         if (s.allyCount >= 0) {
             // 左: 己方剩余 (绿)   右: 敌方剩余 (红).  只有数字, 没有点, 没有 菜单/关闭 提示
             const float nsz = s.ih * 0.55f;
@@ -746,35 +802,38 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
             snprintf(eb, sizeof(eb), "%d", s.enemyCount);
             const float inset = s.ih * 0.30f;
             const ImVec2 ts = TF()->CalcTextSizeA(nsz, FLT_MAX, 0.0f, ab);
-            Text(dl, nsz, ImVec2(islandRect.Min.x + inset, cy - ts.y * 0.5f), WithAlpha(s.allyColor, ia), ab);
-            TextRight(dl, nsz, ImVec2(islandRect.Max.x - inset, cy), WithAlpha(s.enemyColor, ia), eb);
+            Text(dl, nsz, ImVec2(islandRect.Min.x + inset, cy - ts.y * 0.5f), s.allyColor, ab);
+            TextRight(dl, nsz, ImVec2(islandRect.Max.x - inset, cy), s.enemyColor, eb);
         } else {
             const float dr = s.ih * 0.13f;
             const float pulseR = dr * (1.0f + 0.35f * s.pulse);
             const ImVec2 dotC(cx - s.iw * 0.30f, cy);
-            dl->AddCircleFilled(dotC, dr, WithAlpha(s.dotColor, 0.8f * ia));
-            dl->AddCircle(dotC, pulseR, WithAlpha(s.dotColor, 0.22f * (1.0f - s.pulse) * ia), 24, 1.0f);
+            dl->AddCircleFilled(dotC, dr, WithAlpha(s.dotColor, 0.8f));
+            dl->AddCircle(dotC, pulseR, WithAlpha(s.dotColor, 0.22f * (1.0f - s.pulse)), 24, 1.0f);
             Icon(dl, showClose ? "\xef\x80\x8d" /* XMARK */ : "\xef\x83\x89" /* BARS */,
                  ImVec2(cx + s.iw * 0.30f, cy), s.ih * 0.48f,
-                 WithAlpha(showClose ? IM_COL32(255, 110, 110, 255) : T.accentSoft, 0.85f * ia));
+                 WithAlpha(showClose ? IM_COL32(255, 110, 110, 255) : T.accentSoft, 0.85f));
             TextCentered(dl, s.ih * 0.28f, ImVec2(cx, cy),
-                         WithAlpha(T.textPrimary, (0.63f + 0.24f * s.pulse) * ia),
+                         WithAlpha(T.textPrimary, 0.63f + 0.24f * s.pulse),
                          showClose ? s.openLabel : s.collapsedLabel);
         }
     }
 
     // 形变途中玻璃体比最终面板小, 内容按固定尺寸排版会伸到外面: 裁在玻璃体内 (EndIsland 里弹出).
     // 稳定展开后不裁, 和以前一样.
-    s.clipPushed = (fromIsland || !floating) && ca > 0.01f && p01 < 0.999f;
+    s.clipPushed = ca > 0.01f && p01 < 0.999f;
     if (s.clipPushed) dl->PushClipRect(rect.Min, rect.Max, true);
 
     // ---- 面板顶栏 ----
     const float headerH = s.ih;
+    // Tab 栏宽度按设计宽度算 (不是被屏幕夹窄之后的面板宽度): 竖屏时面板变窄, Tab 栏和图标的大小保持不变
+    float tbw = C.expandedWidthPt * s.pt * C.tabBarWidthRatio;
+    if (tbw > s.mw * 0.3f) tbw = s.mw * 0.3f;
     if (ca > 0.01f) {
         const float hy = rect.Min.y + headerH * 0.5f;
         const float dr = s.ih * 0.13f;
         const float pulseR = dr * (1.0f + 0.35f * s.pulse);
-        const ImVec2 dotC(rect.Min.x + corner * 0.5f + dr * 2.0f, hy);
+        const ImVec2 dotC(rect.Min.x + tbw * 0.5f, hy);   // 和下面 Tab 图标同一条竖轴
         dl->AddCircleFilled(dotC, dr, WithAlpha(s.dotColor, 0.85f * ca));
         dl->AddCircle(dotC, pulseR, WithAlpha(s.dotColor, 0.22f * (1.0f - s.pulse) * ca), 24, 1.0f);
         Text(dl, headerH * 0.34f, ImVec2(dotC.x + dr * 2.6f, hy - headerH * 0.34f * 0.55f),
@@ -783,7 +842,7 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
         dl->AddRectFilled(ImVec2(rect.Min.x + corner, rect.Min.y),
                           ImVec2(rect.Max.x - corner, rect.Min.y + 2.0f * s.pt),
                           WithAlpha(T.accent, 0.55f * ca));
-        // 关闭按钮 (可选; 常驻模式开关走岛, 默认不显示)
+        // 关闭按钮 (可选; 平时开关靠点岛, 默认不显示)
         if (C.showCloseButton) {
             const float xsz = headerH * 0.42f;
             const ImVec2 xC(rect.Max.x - corner * 0.5f - xsz * 0.9f, hy);
@@ -804,7 +863,6 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
     }
 
     // ---- 左侧竖排 Tab ----
-    const float tbw = s.mw * C.tabBarWidthRatio;
     ImRect content(ImVec2(rect.Min.x + tbw, rect.Min.y + headerH), rect.Max);
     if (ca > 0.01f) {
         const float tbsz = tbw * 0.78f;
@@ -818,13 +876,14 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
                     WithAlpha(T.divider, ca), 0.7f);
 
         const float gap = tbsz * 1.42f;
-        const float start = y0 + tbsz * 0.95f;
+        const float start = y0 + Pt(18.0f) + tbsz * 0.5f;   // 第一个指示器的上沿 = 内容区的上边距 (18pt), 和右边的页标题齐平
         const float tcx = rect.Min.x + tbw * 0.5f;
 
-        // 玻璃指示器 (弹簧滑动)
+        // 玻璃指示器 (弹簧滑动). 滑得快的时候顺着方向拉长一点、收窄一点, 到位后弹回方形 —— 和 ytbl 的拇指一个脾气
         const float indY = start + s.tabPos.value * gap;
-        const ImRect indRect(ImVec2(tcx - tbsz * 0.5f, indY - tbsz * 0.5f),
-                             ImVec2(tcx + tbsz * 0.5f, indY + tbsz * 0.5f));
+        const float stretch = Clampf(fabsf(s.tabPos.velocity) * 0.012f, 0.0f, 0.16f);   // velocity 的单位是 Tab/秒
+        const float indHW = tbsz * 0.5f * (1.0f - stretch * 0.35f), indHH = tbsz * 0.5f * (1.0f + stretch);
+        const ImRect indRect(ImVec2(tcx - indHW, indY - indHH), ImVec2(tcx + indHW, indY + indHH));
         if (BigGlass()) {
             const ImVec4 deep = ImGui::ColorConvertU32ToFloat4(T.accentDeep);
             ytbl::GlassParams g;
@@ -838,12 +897,13 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
             g.tintMode = 2.0f;
             g.alpha = ca;
             g.hasHighlight = true;
-            g.highlight = ytbl::Highlight(0.8f, 0.5f, 1.0f, ytbl::HighlightStyle::Default());
+            g.highlight = ytbl::Highlight(0.8f, 0.5f, 0.8f, ytbl::HighlightStyle::Default());
             g.hasInnerShadow = true;
             g.innerShadow = ytbl::InnerShadow(6.0f, 0.0f, 3.0f, 0x40000000, 0.6f);
             ytbl::DrawGlass(indRect, g, dl);
         } else {
-            FlatRRect(dl, indRect, WithAlpha(IM_COL32(88, 50, 180, 195), ca), 0, tbr);
+            // 平面回退也跟主题走 (旧版写死成紫色, 换成冰川之后是一块紫方块). Clear 的 accentDeep 是白的, 压淡一些
+            FlatRRect(dl, indRect, WithAlpha(T.accentDeep, (s.clearMode ? 0.24f : 0.76f) * ca), 0, tbr);
         }
         // 左侧指示条
         const float bh = tbsz * 0.48f;
@@ -851,32 +911,47 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
                           ImVec2(rect.Min.x + 7.0f * s.pt, indY + bh * 0.5f),
                           WithAlpha(T.accent, ca), 4.0f * s.pt);
 
+        // 放不放得下按最终的面板算 (不是开合途中还在长的那块玻璃): 图标由上面的裁剪矩形随面板一起露出来,
+        // 不会随着面板变高一个一个蹦出来
+        const float tabLimit = (fromIsland ? rect.Min.y + s.mh : rect.Max.y) - C.expandedCornerPt * s.pt * 0.5f;
+        int shownTabs = 0;
         for (int i = 0; i < tabCount; ++i) {
             const float tcy = start + i * gap;
-            if (tcy + tbsz * 0.5f > rect.Max.y - corner * 0.5f) break;
+            if (tcy + tbsz * 0.5f > tabLimit) break;
+            shownTabs = i + 1;
             const bool act = (s.tab == i);
-            const ImRect br(ImVec2(tcx - tbsz * 0.5f, tcy - tbsz * 0.5f),
-                            ImVec2(tcx + tbsz * 0.5f, tcy + tbsz * 0.5f));
             bool hot = false;
             if (ca > 0.5f) {
+                // 整格都能点 (Tab 栏整宽 x 一格的间距), 不只是图标那一小块
                 ImGui::PushID(i);
-                ImGui::SetCursorScreenPos(br.Min);
-                if (ImGui::InvisibleButton("##li_tab", ImVec2(tbsz, tbsz))) SetTab(i);
+                ImGui::SetCursorScreenPos(ImVec2(rect.Min.x, ImMax(y0, tcy - gap * 0.5f)));
+                if (ImGui::InvisibleButton("##li_tab", ImVec2(tbw, gap))) SetTab(i);
                 hot = ImGui::IsItemActive();
                 ImGui::PopID();
             }
             ImU32 icol = act ? T.tabIconOn : T.tabIconOff;
             if (hot && !act) icol = T.accentSoft;
-            Icon(dl, tabs[i].icon, ImVec2(tcx, tcy), icsz, WithAlpha(icol, ca));
+            Icon(dl, tabs ? tabs[i].icon : nullptr, ImVec2(tcx, tcy), icsz, WithAlpha(icol, ca));
         }
+        // 放不下的 Tab 既不画也点不到, 当前页不能停在它们上面 (否则指示器会滑到面板外面)
+        if (shownTabs > 0 && s.tab > shownTabs - 1) SetTab(shownTabs - 1);
     }
 
-    // ---- 岛的点击: 常驻模式 = 开/关切换; 形变模式 = 只在收起时打开 ----
-    if (floating || p01 < 0.5f) {
-        ImGui::SetCursorScreenPos(cMin);
-        ImGui::InvisibleButton("##li_island", ImVec2(s.iw > 1 ? s.iw : 1, s.ih > 1 ? s.ih : 1));
+    // ---- 换页过渡: 新一页淡入, 同时从指示器滑过来的方向滑进来一小段 ----
+    if (s.pageT < 1.0f) {
+        const float pe = 1.0f - (1.0f - s.pageT) * (1.0f - s.pageT);   // 先快后慢
+        const float slide = (1.0f - pe) * Pt(14.0f) * s.pageDir;
+        content.Min.y += slide;
+        content.Max.y += slide;
+        s.ca = ca * (0.25f + 0.75f * pe);
+    }
+
+    // ---- 岛的点击: 开 / 关切换 ----
+    ImGui::SetCursorScreenPos(cMin);
+    ImGui::InvisibleButton("##li_island", ImVec2(s.iw > 1 ? s.iw : 1, s.ih > 1 ? s.ih : 1));
+    {
         const bool held = ImGui::IsItemActive();
-        if (ImGui::IsItemClicked()) s.wantOpen = floating ? !s.wantOpen : true;
+        if (ImGui::IsItemClicked()) s.wantOpen = !s.wantOpen;
         if (held) {
             const ImVec2 mp = ImGui::GetIO().MousePos;
             if (!s.islandHeld) s.islandPress.Press(mp.x - islandRect.Min.x, mp.y - islandRect.Min.y);
@@ -885,15 +960,12 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
             s.islandPress.Release();
         }
         s.islandHeld = held;
-    } else if (s.islandHeld) {
-        s.islandPress.Release();
-        s.islandHeld = false;
     }
 
     // ---- 状态快照 ----
     s.st.open = s.wantOpen;
     s.st.progress = p;
-    s.st.contentAlpha = ca;
+    s.st.contentAlpha = s.ca;
     s.st.tab = s.tab;
     s.st.rect = rect;
     s.st.island = islandRect;
@@ -910,7 +982,7 @@ void EndIsland() {
         if (s.dl) s.dl->PopClipRect();
         s.clipPushed = false;
     }
-    if (s.ca > 0.5f) {
+    if (s.bodyCa > 0.5f) {
         // 面板本体吸收点击 (在所有内容组件之后提交, 所以只接管没人要的区域)
         const ImRect& r = s.st.rect;
         const ImVec2 sz(r.GetWidth() > 1 ? r.GetWidth() : 1, r.GetHeight() > 1 ? r.GetHeight() : 1);
@@ -983,10 +1055,16 @@ void CardGlass(ImDrawList* dl, const ImRect& r, float cornerPx, float alpha) {
               alpha, false, SmallGlass());
 }
 
+// 行 (ToggleRow / ValueRow / SliderRow) 共用的版式:
+// 左右内边距 22pt (开关上下各留 18pt, 左右只留 14pt 的话像被挤到角上), 圆角和卡片一样 18pt
+const float kRowPadPt = 22.0f, kRowCornerPt = 18.0f;
+const float kRowLabelK = 0.40f;    // 行标签字号 / 行高
+const float kButtonTextK = 0.44f;  // 按钮文字字号 / 按钮高 (和行标签差不多大; 旧版按钮字比它上面的行标签还小)
+
 // 无 GLES 时的平面开关
 void FlatToggle(ImDrawList* dl, const ImVec2& pos, float trackW, float trackH, float v, float alpha) {
     const Theme& T = S().theme;
-    const ImU32 off = IM_COL32(0x78, 0x78, 0x80, 0x5C);
+    const ImU32 off = ytbl::ToImU32(T.trackArgb);
     const ImU32 on  = ytbl::ToImU32(T.toggleAccentArgb);
     const ImVec4 a = ImGui::ColorConvertU32ToFloat4(off), b = ImGui::ColorConvertU32ToFloat4(on);
     const ImVec4 m = LerpC(a, b, v);
@@ -1025,9 +1103,13 @@ void Card(const char* id, const ImRect& r, const char* icon, const char* label, 
     (void)id;
     const float w = r.GetWidth(), h = r.GetHeight();
     CardGlass(dl, r, Pt(18.0f), ca);
-    Icon(dl, icon, ImVec2(r.Min.x + w * 0.20f, r.Min.y + h * 0.44f), h * 0.35f, WithAlpha(valueColor, 0.75f * ca));
-    LabelLeft(dl, h * 0.22f, ImVec2(r.Min.x + w * 0.38f, r.Min.y + h * 0.31f), WithAlpha(T.textSecondary, ca), label);
-    Text(dl, h * 0.28f, ImVec2(r.Min.x + w * 0.38f, r.Min.y + h * 0.50f), WithAlpha(T.textPrimary, 0.94f * ca), value);
+    // 图标居中放在左边那个 h x h 的方块里, 文字紧跟在它右边, 整体对着卡片的水平中线.
+    // (旧版按卡片宽度的百分比摆: 卡片一宽, 图标离文字比离卡片边还远, 而且比文字高出一截)
+    const float icx = r.Min.x + ImMin(h * 0.50f, w * 0.22f);
+    const float tx  = r.Min.x + ImMin(h * 0.87f, w * 0.40f);
+    Icon(dl, icon, ImVec2(icx, r.Min.y + h * 0.50f), h * 0.35f, WithAlpha(valueColor, 0.75f * ca));
+    LabelLeft(dl, h * 0.22f, ImVec2(tx, r.Min.y + h * 0.32f), WithAlpha(T.textSecondary, ca), label);
+    Text(dl, h * 0.30f, ImVec2(tx, r.Min.y + h * 0.49f), WithAlpha(T.textPrimary, 0.94f * ca), value);
 }
 
 bool ToggleRow(const char* id, const ImRect& r, const char* icon, const char* label, bool* value) {
@@ -1037,12 +1119,12 @@ bool ToggleRow(const char* id, const ImRect& r, const char* icon, const char* la
     const float ca = s.ca;
     if (ca <= 0.01f || r.GetWidth() < 2.0f || r.GetHeight() < 2.0f || !value) return false;
     const float h = r.GetHeight();
-    const float pad = Pt(14.0f);
-    CardGlass(dl, r, Pt(14.0f), ca);
+    const float pad = Pt(kRowPadPt);
+    CardGlass(dl, r, Pt(kRowCornerPt), ca);
 
     const float isz = h * 0.44f;
     Icon(dl, icon, ImVec2(r.Min.x + pad + isz * 0.6f, r.Min.y + h * 0.5f), isz, WithAlpha(T.accentSoft, 0.85f * ca));
-    LabelLeft(dl, h * 0.36f, ImVec2(r.Min.x + pad + isz * 1.7f, r.Min.y + h * 0.5f),
+    LabelLeft(dl, h * kRowLabelK, ImVec2(r.Min.x + pad + isz * 1.7f, r.Min.y + h * 0.5f),
               WithAlpha(T.textPrimary, 0.92f * ca), label);
 
     bool changed = false;
@@ -1058,6 +1140,7 @@ bool ToggleRow(const char* id, const ImRect& r, const char* icon, const char* la
         ytbl::LiquidToggle& t = ins.first->second;
         t.accentColor = T.toggleAccentArgb;
         t.trackColor = T.trackArgb;
+        t.opaqueTrack = false;   // 关着的开关退到后面去: 轨道按主题给的透明度画, 和滑块没填满的那段是同一种底
         t.alpha = ca;
         t.enabled = interactive;
         if (ins.second) t.SetSelected(*value, false);   // 第一次出现: 直接到位, 不从 "关" 滑过来
@@ -1081,9 +1164,44 @@ bool ToggleRow(const char* id, const ImRect& r, const char* icon, const char* la
             auto it = s.toggles.find(key);
             if (it != s.toggles.end()) it->second.SetSelected(*value, true);
         }
+        // 按在行上 (开关以外的地方) 时整行微微提亮: 松手才翻转, 按下的那一刻要有个回应
+        if (ImGui::IsItemActive())
+            dl->AddRectFilled(r.Min, r.Max, WithAlpha(IM_COL32(255, 255, 255, 24), ca), Pt(kRowCornerPt));
     }
     ImGui::PopID();
     return changed;
+}
+
+bool ValueRow(const char* id, const ImRect& r, const char* icon, const char* label, const char* value) {
+    State& s = S();
+    const Theme& T = s.theme;
+    ImDrawList* dl = s.dl ? s.dl : ImGui::GetWindowDrawList();
+    const float ca = s.ca;
+    if (ca <= 0.01f || r.GetWidth() < 2.0f || r.GetHeight() < 2.0f) return false;
+    const float h = r.GetHeight();
+    const float pad = Pt(kRowPadPt);
+
+    bool clicked = false, held = false;
+    if (ca > 0.5f) {
+        ImGui::PushID(id);
+        ImGui::SetCursorScreenPos(r.Min);
+        clicked = ImGui::InvisibleButton("##value", r.GetSize());   // 松手且仍在行上才算
+        held = ImGui::IsItemActive();
+        ImGui::PopID();
+    }
+    CardGlass(dl, r, Pt(kRowCornerPt), ca);
+    if (held) dl->AddRectFilled(r.Min, r.Max, WithAlpha(IM_COL32(255, 255, 255, 24), ca), Pt(kRowCornerPt));   // 按住时整行微微提亮
+
+    const float isz = h * 0.44f;
+    Icon(dl, icon, ImVec2(r.Min.x + pad + isz * 0.6f, r.Min.y + h * 0.5f), isz, WithAlpha(T.accentSoft, 0.85f * ca));
+    LabelLeft(dl, h * kRowLabelK, ImVec2(r.Min.x + pad + isz * 1.7f, r.Min.y + h * 0.5f),
+              WithAlpha(T.textPrimary, 0.92f * ca), label);
+    // 右侧: 当前值 + 小箭头 (提示 "点一下换下一个")
+    const float csz = h * 0.24f;
+    const float cx = r.Max.x - pad - csz * 0.6f;
+    Icon(dl, "\xef\x81\x94" /* ICON_FA_CHEVRON_RIGHT */, ImVec2(cx, r.Min.y + h * 0.5f), csz, WithAlpha(T.textMuted, ca));
+    TextRight(dl, h * 0.34f, ImVec2(cx - csz * 0.6f - Pt(10.0f), r.Min.y + h * 0.5f), WithAlpha(T.accentSoft, 0.95f * ca), value);
+    return clicked;
 }
 
 bool SliderRow(const char* id, const ImRect& r, const char* icon, const char* label,
@@ -1095,17 +1213,17 @@ bool SliderRow(const char* id, const ImRect& r, const char* icon, const char* la
     if (ca <= 0.01f || r.GetWidth() < 2.0f || r.GetHeight() < 2.0f || !value) return false;
     if (vmax <= vmin) vmax = vmin + 1.0f;
     const float h = r.GetHeight(), w = r.GetWidth();
-    const float pad = Pt(14.0f);
-    CardGlass(dl, r, Pt(14.0f), ca);
+    const float pad = Pt(kRowPadPt);
+    CardGlass(dl, r, Pt(kRowCornerPt), ca);
 
     const float isz = h * 0.44f;
     Icon(dl, icon, ImVec2(r.Min.x + pad + isz * 0.6f, r.Min.y + h * 0.5f), isz, WithAlpha(T.accentSoft, 0.85f * ca));
-    LabelLeft(dl, h * 0.36f, ImVec2(r.Min.x + pad + isz * 1.7f, r.Min.y + h * 0.5f),
+    LabelLeft(dl, h * kRowLabelK, ImVec2(r.Min.x + pad + isz * 1.7f, r.Min.y + h * 0.5f),
               WithAlpha(T.textPrimary, 0.92f * ca), label);
 
     char buf[64];
     snprintf(buf, sizeof(buf), fmt ? fmt : "%.0f", *value);
-    const float vsz = h * 0.30f;
+    const float vsz = h * 0.34f;
     const float valW = TF()->CalcTextSizeA(vsz, FLT_MAX, 0.0f, "00000").x;
     TextRight(dl, vsz, ImVec2(r.Max.x - pad, r.Min.y + h * 0.5f), WithAlpha(T.textPrimary, 0.9f * ca), buf);
 
@@ -1180,9 +1298,13 @@ bool Button(const char* id, const ImRect& r, const char* label, ImU32 tint) {
         b.alpha = ca;
         b.enabled = ca > 0.5f;
         b.autoContentColor = false;
-        // 浅色按钮 (如淡蓝) 用深字, 深色按钮用白字
+        // 字用深色还是白色, 看的是 "屏幕上这颗按钮" 的亮度, 不是 tint 本身:
+        // 按钮是约六成的 tint 叠在深色面板上, 亮橙 / 浅灰的 tint 画出来其实是暗的, 配深字看不清 (橙、黑白两个预设)
         const float luma = 0.299f * tc.x + 0.587f * tc.y + 0.114f * tc.z;
-        b.contentColor = T.buttonText != 0 ? ToArgb(T.buttonText) : (luma > 0.62f ? 0xFF14223A : 0xFFFFFFFF);
+        const ImVec4& pf = T.panelFallback;
+        const float cover = 0.58f;   // 1 - (1 - 0.32) * (1 - 0.38): 下面底色和表面两层 tint 叠起来的遮盖率
+        const float shown = luma * cover + (0.299f * pf.x + 0.587f * pf.y + 0.114f * pf.z) * (1.0f - cover);
+        b.contentColor = T.buttonText != 0 ? ToArgb(T.buttonText) : (shown > 0.55f ? 0xFF14223A : 0xFFFFFFFF);
         b.contentShadowColor = T.textShadowAlpha > 0.002f ? ((int)(255.0f * T.textShadowAlpha) << 24) : 0;
         // 半透明彩色玻璃: 底色 + 表面都用 tint, 折射身后的面板, 边缘高光
         b.hasTint = false;
@@ -1190,15 +1312,16 @@ bool Button(const char* id, const ImRect& r, const char* label, ImU32 tint) {
         b.surfaceColor = ImVec4(tc.x, tc.y, tc.z, 0.38f);
         b.customFallback = true;
         b.backdropFallback = ImVec4(tc.x, tc.y, tc.z, 0.32f);
-        b.textSizeSp = (h * 0.36f) / ytbl::GetDensity();
+        b.textSizeSp = (h * kButtonTextK) / ytbl::GetDensity();
         ImGui::SetCursorScreenPos(r.Min);
         clicked = b.Draw(r.GetSize());
     } else {
         ImGui::SetCursorScreenPos(r.Min);
         if (ca > 0.5f) clicked = ImGui::InvisibleButton("##fb", r.GetSize());
         const bool hot = ca > 0.5f && ImGui::IsItemActive();
-        FlatRRect(dl, r, WithAlpha(tint, (hot ? 0.75f : 0.55f) * ca), WithAlpha(IM_COL32(255, 255, 255, 40), ca), h * 0.5f, 0.8f);
-        TextCentered(dl, h * 0.36f, r.GetCenter(), WithAlpha(T.buttonText != 0 ? T.buttonText : IM_COL32(255, 255, 255, 255), ca), label);
+        // 0.42: 和玻璃按钮叠在面板上之后的深浅差不多 (旧版 0.55 比玻璃档亮一截, 字的对比度反而低)
+        FlatRRect(dl, r, WithAlpha(tint, (hot ? 0.60f : 0.42f) * ca), WithAlpha(IM_COL32(255, 255, 255, 40), ca), h * 0.5f, 0.8f);
+        TextCentered(dl, h * kButtonTextK, r.GetCenter(), WithAlpha(T.buttonText != 0 ? T.buttonText : IM_COL32(255, 255, 255, 255), ca), label);
     }
     ImGui::PopID();
     return clicked;

@@ -6,7 +6,8 @@
  *   - DrawGlass 可指定 ImDrawList
  *   - 渲染回调里去掉每帧重复设置的 glTexParameteri
  *   - 组件支持自定义 ImFont / 文案 / 不被主题覆盖的文字色
- * 2026/12/23 修订: 见 ytbl.h 头部 (开关死区 / 慢拖被打断 / 表面色不跟 alpha / 组件 alpha + enabled)
+ * 2026/12/23 修订: 见 ytbl.h 头部 (开关死区 / 慢拖被打断 / 表面色不跟 alpha / 组件 alpha + enabled /
+ *                  拇指静止时不捕获 / 裁剪区外的玻璃不画 / 按钮按压不再横向溢出 ...)
  */
 
 #include "ytbl/ytbl.h"
@@ -230,6 +231,24 @@ static void GlassDrawCallback(const ImDrawList*, const ImDrawCmd* cmd) {
 
     int screenW = (int)j.fbSize[0], screenH = (int)j.fbSize[1];
 
+    // 先算裁剪矩形: 玻璃完全在裁剪区外 (滚出去的行, 开合动画途中被裁掉的行) 就什么都不用做,
+    // 省掉一次帧缓冲捕获和一次绘制. 后面紧跟的 ResetRenderState 回调照常恢复后端状态
+    const ImVec2 displayScale = ImGui::GetIO().DisplayFramebufferScale;
+    const float scaleX = displayScale.x > 0.0f ? displayScale.x : 1.0f;
+    const float scaleY = displayScale.y > 0.0f ? displayScale.y : 1.0f;
+    ImVec4 clip = cmd->ClipRect;
+    int scx = (int)floorf(clip.x * scaleX);
+    int scy = (int)floorf(clip.y * scaleY);
+    int scw = (int)ceilf((clip.z - clip.x) * scaleX);
+    int sch = (int)ceilf((clip.w - clip.y) * scaleY);
+    if (scx < 0) { scw += scx; scx = 0; }
+    if (scy < 0) { sch += scy; scy = 0; }
+    if (scx + scw > screenW) scw = screenW - scx;
+    if (scy + sch > screenH) sch = screenH - scy;
+    if (scw <= 0 || sch <= 0) return;
+    if (j.rect[2] <= (float)scx || j.rect[0] >= (float)(scx + scw) ||
+        j.rect[3] <= (float)scy || j.rect[1] >= (float)(scy + sch)) return;
+
     if (j.useTexture > 0.5f) {
         glDisable(GL_SCISSOR_TEST);
 
@@ -310,20 +329,6 @@ static void GlassDrawCallback(const ImDrawList*, const ImDrawCmd* cmd) {
     glUniform1f(U.uIHRadius, j.ihRadius);
     glUniform1f(U.uIHAlpha, j.ihAlpha);
 
-    const ImVec2 displayScale = ImGui::GetIO().DisplayFramebufferScale;
-    const float scaleX = displayScale.x > 0.0f ? displayScale.x : 1.0f;
-    const float scaleY = displayScale.y > 0.0f ? displayScale.y : 1.0f;
-    ImVec4 clip = cmd->ClipRect;
-    int scx = (int)floorf(clip.x * scaleX);
-    int scy = (int)floorf(clip.y * scaleY);
-    int scw = (int)ceilf((clip.z - clip.x) * scaleX);
-    int sch = (int)ceilf((clip.w - clip.y) * scaleY);
-    if (scx < 0) { scw += scx; scx = 0; }
-    if (scy < 0) { sch += scy; scy = 0; }
-    if (scx + scw > screenW) scw = screenW - scx;
-    if (scy + sch > screenH) sch = screenH - scy;
-    if (scw < 0) scw = 0;
-    if (sch < 0) sch = 0;
     glScissor(scx, screenH - scy - sch, scw, sch);
     glEnable(GL_SCISSOR_TEST);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -680,14 +685,13 @@ int LiquidDialog::Draw(const ImVec2& areaSizePx) {
                           ImVec2(cancelRect.Max.x + buttonGap + buttonW, buttonY + buttonH));
 
     ImGui::PushID(this);
+    // 松手且仍在按钮上才算 (和 LiquidButton 一致, 按下后滑出可以取消); 旧版按下那一刻就触发
     ImGui::SetCursorScreenPos(cancelRect.Min);
-    ImGui::InvisibleButton("##dialog_cancel", cancelRect.GetSize(),
-                           ImGuiButtonFlags_MouseButtonLeft);
-    const bool cancelClicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    const bool cancelClicked = ImGui::InvisibleButton("##dialog_cancel", cancelRect.GetSize(),
+                                                      ImGuiButtonFlags_MouseButtonLeft);
     ImGui::SetCursorScreenPos(okayRect.Min);
-    ImGui::InvisibleButton("##dialog_okay", okayRect.GetSize(),
-                           ImGuiButtonFlags_MouseButtonLeft);
-    const bool okayClicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+    const bool okayClicked = ImGui::InvisibleButton("##dialog_okay", okayRect.GetSize(),
+                                                    ImGuiButtonFlags_MouseButtonLeft);
     ImGui::PopID();
     if (!closing) {
         if (cancelClicked) Close(1);
@@ -724,10 +728,12 @@ bool LiquidButton::Draw(const ImVec2& sizePx) {
     bool held = false;
     if (enabled) {
         ImGui::PushID(this);
-        ImGui::InvisibleButton("##ytbl_btn", sizePx, ImGuiButtonFlags_MouseButtonLeft);
+        // InvisibleButton 的返回值 = 松手且仍在按钮上才触发 (和平面按钮一致, 按下后滑出可取消);
+        // 旧版用 IsItemClicked() 是按下那一刻就触发, 和平面按钮不一致、也没法滑出取消
+        const bool pressed = ImGui::InvisibleButton("##ytbl_btn", sizePx, ImGuiButtonFlags_MouseButtonLeft);
         ImGui::PopID();
         held = ImGui::IsItemActive();
-        if (ImGui::IsItemClicked()) { clicked = true; clickCount++; }
+        if (pressed) { clicked = true; clickCount++; }
     } else {
         ImGui::Dummy(sizePx);   // 只占位, 不收输入
     }
@@ -774,6 +780,12 @@ bool LiquidButton::Draw(const ImVec2& sizePx) {
     float angle = atan2f(oy, ox);
     float sx = scale + maxDragScale * fabsf(cosf(angle) * ox / (pw > ph ? pw : ph)) * fminf(pw / ph, 1.0f);
     float sy = scale + maxDragScale * fabsf(sinf(angle) * oy / (pw > ph ? pw : ph)) * fminf(ph / pw, 1.0f);
+    // 放大是按比例的 (高度 +4dp), 宽按钮横向会跟着多出一大截: 占满一行的按钮按下去两头各伸出几十像素,
+    // 盖到面板外面和旁边的控件上. 横向最多一共放大 12dp, 普通宽度的按钮不受影响
+    {
+        const float growX = pw * maxDragScale;   // 按到底时横向一共多出来的像素
+        if (growX > Dp(12.0f)) sx = 1.0f + (sx - 1.0f) * (Dp(12.0f) / growX);
+    }
 
     ImVec2 center((rect.Min.x + rect.Max.x) * 0.5f, (rect.Min.y + rect.Max.y) * 0.5f);
     float halfW = pw * 0.5f * sx, halfH = ph * 0.5f * sy;
@@ -826,6 +838,13 @@ bool LiquidToggle::Draw(const ImVec2& sizePx) {
         held = ImGui::IsItemActive();
         activated = ImGui::IsItemActivated();
         deactivated = ImGui::IsItemDeactivated();
+        if (touchActive && !held && !deactivated) {
+            // 手势做到一半这个开关有几帧没画 (比如被切到别的页), 松手那一帧错过了: 收掉, 不翻转
+            touchActive = false;
+            didDrag = false;
+            animation.UpdateValue(selected ? 1.0f : 0.0f);
+            animation.Release();
+        }
     } else {
         ImGui::Dummy(sizePx);   // 只占位, 不收输入
         if (touchActive) {      // 手势做到一半被禁用: 取消, 不翻转
@@ -854,9 +873,10 @@ bool LiquidToggle::Draw(const ImVec2& sizePx) {
         // 结果是抖了一下的点击被当成 "拖了一点又没拖过半", 不翻转)
         if (fabsf(now - downRawX) > Dp(8.0f)) didDrag = true;
         if (MovedFromAnchor(now, holdAnchorX)) heldSince = (float)ImGui::GetTime();
-        // 触屏丢 UP 事件的保险: 按住不动超过 2s 视为松手
+        // 触屏丢 UP 事件的保险: 按住不动超过 2s 视为松手.
+        // 只清激活项, 不去改 io.MouseDown: 手指其实还按着, 触摸层下一次上报会把它重新置回按下,
+        // ImGui 就会当成又点了一次 —— 长按一个开关会翻过去、松手时又翻回来
         if ((double)heldSince > 0.0 && ImGui::GetTime() - (double)heldSince > 2.0) {
-            ImGui::GetIO().MouseDown[0] = false;
             ImGui::ClearActiveID();
             bool newSelected = didDrag ? animation.GetTargetValue() >= 0.5f : !selected;
             if (newSelected != selected) { selected = newSelected; toggled = true; }
@@ -889,7 +909,7 @@ bool LiquidToggle::Draw(const ImVec2& sizePx) {
     const int effectiveAccent =
         IsLightTheme() && accentColor == 0xFF30D158 ? 0xFF34C759 : accentColor;
     int track = IsLightTheme() ? Argb(1.0f, 0x787878)
-                               : Argb(1.0f, trackColor & 0x00FFFFFF);
+                               : (opaqueTrack ? Argb(1.0f, trackColor & 0x00FFFFFF) : trackColor);
     ImU32 trackCol = MulAlpha(ToImU32(ColorLerp(track, effectiveAccent, Clamp01(value))), alpha);
     dl->AddRectFilled(ImVec2(trackX, trackY), ImVec2(trackX + trackW, trackY + trackH),
                       trackCol, trackH * 0.5f, 0);
@@ -912,9 +932,14 @@ bool LiquidToggle::Draw(const ImVec2& sizePx) {
     params.backdropScaleX = Lerpf(2.0f / 3.0f, 0.75f, pressP);
     params.backdropScaleY = Lerpf(0.0f, 0.75f, pressP);
     params.backdropMix = 1.0f;
-    const float sa = Clampf(1.0f - pressP, 0.0f, 1.0f);
+    // 拇指: 平时是不透明的白, 按下去变成透镜玻璃 (白色表面淡出, 露出身后被放大的内容).
+    // 捕获关着 (低质量档) 时没有 "身后的内容" 可露, 淡掉白色只会露出一块黑底色: 那就一直保持白色
+    const float sa = IsBackdropEnabled() ? Clampf(1.0f - pressP, 0.0f, 1.0f) : 1.0f;
     params.surfaceColor = ImVec4(1, 1, 1, sa);
     params.tintMode = 2.0f;
+    // 白色表面完全不透明时身后的内容一点都透不出来 (着色器算出来就是纯白): 不用捕获帧缓冲,
+    // 省一次 glCopyTexSubImage2D 和 9 次采样的模糊. 按下、或者正在淡入淡出时才捕获
+    params.useBackdrop = sa * Clamp01(alpha) < 0.999f;
     const ImVec4& pageBg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
     params.backdropFallback = ImVec4(pageBg.x, pageBg.y, pageBg.z, 1.0f);
     params.opaqueBackdrop = false;
@@ -953,6 +978,12 @@ bool LiquidSlider::Draw(const ImVec2& sizePx) {
         held = ImGui::IsItemActive();
         activated = ImGui::IsItemActivated();
         deactivated = ImGui::IsItemDeactivated();
+        if ((dragging || trackTapPending) && !held && !deactivated) {
+            // 手势做到一半这个滑块有几帧没画, 松手那一帧错过了: 收掉, 值停在当前位置
+            dragging = false;
+            trackTapPending = false;
+            animation.Release();
+        }
     } else {
         ImGui::Dummy(sizePx);   // 只占位, 不收输入
         if (dragging || trackTapPending) {   // 手势做到一半被禁用: 取消, 值停在当前位置
@@ -963,14 +994,17 @@ bool LiquidSlider::Draw(const ImVec2& sizePx) {
     }
 
     if (activated) {
-        float mx = ImGui::GetIO().MousePos.x, my = ImGui::GetIO().MousePos.y;
+        float mx = ImGui::GetIO().MousePos.x;
         holdAnchorX = mx;
         float prog0 = Clamp01(animation.GetProgress());
         float raw0 = -thumbW * 0.5f + sizePx.x * prog0;
         float tx0 = Clampf(raw0, -thumbW * 0.25f, sizePx.x - thumbW * 0.75f);
         float tl = p.x + tx0, tr = p.x + tx0 + thumbW;
-        float tt = thumbY, tb = thumbY + thumbH;
-        if (mx < tl || mx > tr || my < tt || my > tb) {
+        // 按在拇指上 = 跟手拖; 按在轨道别处 = 松手时跳过去.
+        // "在不在拇指上" 只看横向 (两边再各放宽 6dp), 不看纵向: 拇指只有 24dp 高, 手指稍微偏上偏下
+        // 就会被当成点轨道 —— 拖的时候不跟手, 松手才猛地跳一下
+        const float slop = Dp(6.0f);
+        if (mx < tl - slop || mx > tr + slop) {
             trackTapPending = true;
             animation.Press();
         } else {
@@ -1060,9 +1094,11 @@ bool LiquidSlider::Draw(const ImVec2& sizePx) {
     params.effects.SetBlurRadiusPx(Dp(8.0f) * (1.0f - pressP));
     params.effects.SetLens(Dp(10.0f) * pressP, Dp(14.0f) * pressP, false, true);
     params.effects.SetChromaticAberration(1.0f);
-    float sa = Clampf(1.0f - pressP, 0.0f, 1.0f);
+    // 和开关的拇指一样: 捕获关着时一直保持白色; 白色表面不透明时不捕获 (见 LiquidToggle::Draw)
+    float sa = IsBackdropEnabled() ? Clampf(1.0f - pressP, 0.0f, 1.0f) : 1.0f;
     params.surfaceColor = ImVec4(1, 1, 1, sa);
     params.tintMode = 2.0f;
+    params.useBackdrop = sa * Clamp01(alpha) < 0.999f;
     params.backdropFallback = FrostedBackdrop();
     params.opaqueBackdrop = false;
     float hp = Clampf(pressP * pressHighlightIntensity, 0.0f, 1.0f);
@@ -1098,11 +1134,23 @@ bool LiquidBottomTabs::Draw(const ImVec2& sizePx) {
     float panelY = p.y + (sizePx.y - panelH) * 0.5f;
     float tabWidth = (sizePx.x - Dp(8.0f)) / (float)n;
     if (tabWidth < 1.0f) tabWidth = 1.0f;
+    // 指示器的取值范围跟着标签个数走 (旧版写死成 0..3: 5 个以上的标签指示器到不了最后几个)
+    animation.SetRange(0.0f, (float)(n - 1));
 
     ImGui::PushID(this);
     ImGui::InvisibleButton("##ytbl_tabs", sizePx, ImGuiButtonFlags_MouseButtonLeft);
     ImGui::PopID();
     bool held = ImGui::IsItemActive();
+    if (touchActive && !held && !ImGui::IsItemDeactivated()) {
+        // 手势做到一半这个标签栏有几帧没画, 松手那一帧错过了: 收掉, 回到当前选中的标签
+        touchActive = false;
+        gestureMoved = false;
+        releaseHandled = false;
+        interactive.Release();
+        animation.AnimateToValue((float)selected);
+        panelOffsetSpring.AnimateTo(0.0f);
+        panelOffsetActive = true;
+    }
     if (!held && !touchActive) gestureMoved = false;
     if (ImGui::IsItemActivated()) {
         lastRawX = ImGui::GetIO().MousePos.x;

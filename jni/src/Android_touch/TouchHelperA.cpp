@@ -20,7 +20,7 @@
 #define UNGRAB 0
 #define GRAB 1
 
-//TODO 触摸穿透
+// 触摸穿透: 见 TouchHelperA.h 里 SetUiRects / SetPassThrough 的说明
 
 namespace Touch {
     static struct {
@@ -54,6 +54,29 @@ namespace Touch {
     static PointerTracker uiPointer;
     static std::vector<PointerEvent> uiQueue;
 
+    // 触摸穿透 (同样由 uiMutex 保护)
+    static UiRect uiRects[8];
+    static int uiRectCount = 0;
+    static bool uiPassThrough = true;   // 默认全部转发 = 旧行为
+
+    void SetUiRects(const UiRect *rects, int count) {
+        std::lock_guard<std::mutex> guard(uiMutex);
+        if (rects == nullptr || count < 0) count = 0;
+        if (count > 8) count = 8;
+        for (int k = 0; k < count; ++k) uiRects[k] = rects[k];
+        uiRectCount = count;
+    }
+
+    void SetPassThrough(bool on) {
+        std::lock_guard<std::mutex> guard(uiMutex);
+        uiPassThrough = on;
+    }
+
+    bool GetPassThrough() {
+        std::lock_guard<std::mutex> guard(uiMutex);
+        return uiPassThrough;
+    }
+
     void PumpImGui() {
         if (ImGui::GetCurrentContext() == nullptr) return;
         std::vector<PointerEvent> events;
@@ -75,7 +98,7 @@ namespace Touch {
         int tmpCnt = 0, tmpCnt2 = 0;
         for (auto &device: devices) {
             for (auto &finger: device.Finger) {
-                if (finger.isDown) {
+                if (finger.isDown && !finger.uiCaptured) {   // 归菜单的手指不转发给游戏
                     if (tmpCnt2++ > 20) {
                         goto finish;
                     }
@@ -112,6 +135,9 @@ namespace Touch {
             }
         }
         finish:
+        // 没有要转发的手指, 之前也没给系统报过按下: 没什么可更新的.
+        // (手指在菜单上拖的时候每个触摸包都会走到这里, 不拦的话每秒要往虚拟触摸屏写上百个空包)
+        if (tmpCnt == 0 && isFirstDown) return;
         bool is = false;
         if (tmpCnt == 0) {
             input.event[tmpCnt].type = EV_SYN;
@@ -203,7 +229,7 @@ namespace Touch {
         Device &device = devices[i];
 
         int latest = 0;
-        int newDownSlot = -1;   // 本包里新按下的 slot (给 ImGui 指针用)
+        uint32_t newDownMask = 0;   // 本包里新按下的 slot (到 SYN_REPORT 坐标到齐后, 再定它们归菜单还是归游戏、谁当 ImGui 指针)
         input_event inputEvent[64]{0};
 
         while (initialized) {
@@ -221,11 +247,16 @@ namespace Touch {
                         latest = ie.value;
                         continue;
                     }
+                    // Finger[] 只有 maxF 个位置: 有的屏会报更多 slot, 超出的手指直接不管 (旧版会写到数组外面)
+                    if (latest < 0 || latest >= maxF) continue;
                     if (ie.code == ABS_MT_TRACKING_ID) {
                         if (ie.value == -1) {
                             device.Finger[latest].isDown = false;
                         } else {
-                            if (!device.Finger[latest].isDown) newDownSlot = latest;
+                            if (!device.Finger[latest].isDown) {
+                                device.Finger[latest].uiCaptured = false;   // 归属等这一包的坐标到齐 (SYN_REPORT) 再定
+                                newDownMask |= (1u << latest);
+                            }
                             device.Finger[latest].id = (i * 2 + 1) * maxF + latest;
                             device.Finger[latest].isDown = true;
                         }
@@ -242,10 +273,24 @@ namespace Touch {
                         continue;
                     }
                 }
-                if (ie.code == SYN_REPORT) {
+                // 只认 EV_SYN 的 SYN_REPORT. 旧版只比 code, 而 SYN_REPORT 的 code 是 0,
+                // 和 EV_ABS 的 ABS_X 撞了: 带单点兼容事件的屏每个包会被多处理一次
+                if (ie.type == EV_SYN && ie.code == SYN_REPORT) {
                     {
                         std::lock_guard<std::mutex> guard(uiMutex);
-                        uiPointer.Report(i, newDownSlot,
+                        int ptrSlot = -1;        // 本包里由谁去当 ImGui 指针
+                        bool ptrOnUi = false;
+                        for (int slot = 0; newDownMask != 0 && slot < maxF; ++slot) {
+                            if (!(newDownMask & (1u << slot)) || !device.Finger[slot].isDown) continue;
+                            auto sp = Touch2Screen(device.Finger[slot].pos);
+                            const bool onUi = HitAnyUiRect(uiRects, uiRectCount, sp.x, sp.y);
+                            // 没开穿透且落在菜单上 -> 归菜单, 之后 Upload() 不转发它
+                            device.Finger[slot].uiCaptured = !uiPassThrough && onUi;
+                            // 同一包里有几根新手指: 落在菜单上的优先
+                            if (onUi || !ptrOnUi) { ptrSlot = slot; ptrOnUi = onUi; }
+                        }
+                        newDownMask = 0;
+                        uiPointer.Report(i, ptrSlot,
                             [&device](int slot, float &x, float &y) {
                                 if (slot < 0 || slot >= maxF || !device.Finger[slot].isDown) return false;
                                 auto pos = Touch2Screen(device.Finger[slot].pos);
@@ -255,9 +300,9 @@ namespace Touch {
                             },
                             [](const PointerEvent &e) {
                                 if (uiQueue.size() < 4096) uiQueue.push_back(e);   // 主线程没在取时不无限涨
-                            });
+                            },
+                            ptrOnUi);
                     }
-                    newDownSlot = -1;
 
                     if (!readOnly) {
                         if (callback) {
@@ -362,11 +407,26 @@ namespace Touch {
         int screenX = devices[0].absX.maximum;
         int screenY = devices[0].absY.maximum;
 
+        // 后面建虚拟触摸屏失败时用: 上面已经把真触摸屏独占了 (EVIOCGRAB), 不放开的话没人转发,
+        // 只要这个进程还活着整块屏幕就点不动 (旧版直接 return false, main 又不看返回值)
+        auto failAndRelease = [&]() {
+            for (auto &device: devices) {
+                if (!readOnly) ioctl(device.fd, EVIOCGRAB, UNGRAB);
+                close(device.fd);
+            }
+            devices.clear();
+            if (nowfd > 0) {
+                close(nowfd);
+                nowfd = 0;
+            }
+            return false;
+        };
+
         if (!readOnly) {
             struct uinput_user_dev ui_dev;
             nowfd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
             if (nowfd <= 0) {
-                return false;
+                return failAndRelease();
             }
 
             int string_len = rand() % 10 + 5;
@@ -439,17 +499,11 @@ namespace Touch {
             write(nowfd, &ui_dev, sizeof(ui_dev));
 
             if (ioctl(nowfd, UI_DEV_CREATE)) {
-                return false;
+                return failAndRelease();
             }
         }
-        initialized = true;
 
-        pthread_t t;
-        for (int i = 0; i < devices.size(); i++) {
-            devices[i].S2TX = (float) screenX / (float) devices[i].absX.maximum;
-            devices[i].S2TY = (float) screenY / (float) devices[i].absY.maximum;
-            pthread_create(&t, nullptr, TypeA, (void *) (long) i);
-        }
+        // 坐标换算比例要在读触摸的线程起来之前算好 (旧版先起线程再算, 头几个包会拿 0 去除)
         if (size.x > size.y) {
             std::swap(size.x, size.y);
         }
@@ -458,6 +512,15 @@ namespace Touch {
         }
         touch_scale.x = (float) screenX / size.x;
         touch_scale.y = (float) screenY / size.y;
+
+        initialized = true;
+
+        pthread_t t;
+        for (int i = 0; i < devices.size(); i++) {
+            devices[i].S2TX = (float) screenX / (float) devices[i].absX.maximum;
+            devices[i].S2TY = (float) screenY / (float) devices[i].absY.maximum;
+            pthread_create(&t, nullptr, TypeA, (void *) (long) i);
+        }
 
         //system("chmod 000 -R /proc/bus/input/*");
         return true;
@@ -483,6 +546,7 @@ namespace Touch {
     }
 
     void Down(float x, float y) {
+        if (!initialized || devices.empty()) return;   // Init 失败 / 还没 Init: 没有设备可用
         lock.lock();
         touchObj &touch = devices[0].Finger[9];
         touch.id = 19;
@@ -504,6 +568,7 @@ namespace Touch {
     }
 
     void Up() {
+        if (!initialized || devices.empty()) return;
         lock.lock();
         touchObj &touch = devices[0].Finger[9];
         touch.isDown = false;

@@ -1,7 +1,7 @@
 /**
  * ytbl 液态玻璃 - 背景捕获
  * 把当前帧缓冲中玻璃矩形身后的区域 glCopyTexSubImage2D 到一张复用纹理.
- * 纹理只增不减 (按需扩容), 采样参数在创建 / 扩容时设置一次即可.
+ * 纹理只增不减 (按 256 像素一档扩容), 采样参数在创建时设置一次即可.
  */
 #pragma once
 
@@ -32,8 +32,10 @@ inline GLuint EnsureCaptureTexture(int w, int h) {
         glBindTexture(GL_TEXTURE_2D, s_CaptureTex);
     }
     if (w > s_CaptureW || h > s_CaptureH) {
-        const int newW = w > s_CaptureW ? w : s_CaptureW;
-        const int newH = h > s_CaptureH ? h : s_CaptureH;
+        // 按 256 像素一档往上取整: 面板第一次展开时捕获区每帧都大一点, 不取整的话每帧都要重新分配一次纹理
+        // (120 帧下头四十来帧, 帧帧都在丢掉旧纹理、申请一张稍大的). 着色器按实际捕获的大小采样, 多出来的边角用不到
+        const int newW = w > s_CaptureW ? ((w + 255) & ~255) : s_CaptureW;
+        const int newH = h > s_CaptureH ? ((h + 255) & ~255) : s_CaptureH;
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, newW, newH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         s_CaptureW = newW;
         s_CaptureH = newH;

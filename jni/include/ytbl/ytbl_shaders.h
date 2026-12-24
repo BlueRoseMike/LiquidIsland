@@ -4,6 +4,8 @@
  *   - 折射偏移 (d, grad) 只算一次, 色散分支复用 (旧版在两个分支里重复计算)
  *   - 去掉未使用的 half / float 类型宏
  *   - 渲染结果与旧版完全一致
+ * 2026/12/23: 按压光斑的 smoothstep 两个边界原来是反着写的 (edge0 > edge1, GLSL 规定结果未定义),
+ *             改成等价的正向写法; 常见驱动上画出来和以前一样
  */
 #pragma once
 
@@ -238,7 +240,7 @@ inline const char* const kGlassFragmentShader =
     "    }\n"
     "    if (uIHMode > 0.5 && uIHAlpha > 0.001) {\n"
     "        float p = uIHAlpha;\n"
-    "        float spot = smoothstep(uIHRadius, uIHRadius * 0.5, distance(vCoord, uIHPosition));\n"
+    "        float spot = 1.0 - smoothstep(uIHRadius * 0.5, uIHRadius, distance(vCoord, uIHPosition));\n"
     "        color.rgb += vec3(0.08 * p + 0.15 * p * spot);\n"
     "        color.a = clamp(color.a + 0.08 * p + 0.15 * p * spot, 0.0, 1.0);\n"
     "    }\n"

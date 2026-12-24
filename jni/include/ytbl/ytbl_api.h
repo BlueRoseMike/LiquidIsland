@@ -105,13 +105,17 @@ inline bool DrawToggle() {
 
 inline bool DrawSlider() {
     static ytbl::LiquidSlider sld;
+    static bool first = true;
     sld.accentColor = sliderAccent;
     if (sld.rangeStart != sliderMin || sld.rangeEnd != sliderMax)
         sld.SetValueRange(sliderMin, sliderMax);
     if (!sld.dragging && sld.value != sliderValue) {
         sld.value = sliderValue;
-        sld.animation.AnimateToValue(sliderValue);
+        // 第一次出现直接到位 (旧版会从正中间滑到初值)
+        if (first) sld.animation.SnapValue(sliderValue);
+        else sld.animation.AnimateToValue(sliderValue);
     }
+    first = false;
     const bool changed = sld.Draw(ImVec2(ytbl::Dp(sliderWidthDp), ytbl::Dp(sliderHeightDp)));
     sliderValue = sld.value;
     return changed;

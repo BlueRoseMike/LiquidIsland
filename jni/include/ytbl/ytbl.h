@@ -11,6 +11,12 @@
  *   - "按住不动 2 秒视为松手" 的保险改成按累计位移判断 (旧版按单帧位移, 慢拖会被当成不动而打断)
  *   - GlassParams::alpha 现在连表面色一起淡 (旧版表面色不跟 alpha, 淡入第一帧就有四成不透明)
  *   - LiquidButton / LiquidToggle / LiquidSlider 增加 alpha (整体透明度) 和 enabled (false = 只画不收输入)
+ *   - LiquidButton / LiquidDialog 的按钮改成松手触发 (按下后滑出可取消); 宽按钮按下时横向不再伸出去一大截
+ *   - 开关 / 滑块的拇指平时不捕获帧缓冲 (不透明的白, 捕获了也用不上), 按下才捕获; 捕获关着时按下的拇指不再变黑
+ *   - LiquidToggle 长按 2 秒不再翻两次; 增加 opaqueTrack (false = 关着的轨道按 trackColor 自带的透明度画)
+ *   - LiquidSlider "按在拇指上" 只看横向: 手指偏上偏下一点也能跟手拖
+ *   - LiquidBottomTabs 指示器范围跟着标签个数走 (旧版写死 4 个)
+ *   - 完全在裁剪区外的玻璃不捕获也不画; 捕获纹理按 256 像素一档扩容 (面板第一次展开时不再每帧重新分配)
  */
 #pragma once
 
@@ -32,7 +38,7 @@ bool IsInitialized();
 void ResetGlassJobs();       // 每帧 ImGui::NewFrame() 之前调用一次
 int  GetGlassJobCount();     // 本帧已提交的玻璃任务数
 int  GetGlassJobCapacity();  // 任务池容量
-int  GetDroppedGlassJobs();  // 本帧因池满而丢弃的任务数 (>0 说明该降质量了)
+int  GetDroppedGlassJobs();  // 本帧因池满而丢弃的任务数 (>0 = 一帧里的玻璃块超过了池容量: 少画几块, 或调大 ytbl.cpp 里的 kMaxGlassJobs)
 
 void SetDensity(float d);
 float GetDensity();
@@ -220,6 +226,7 @@ struct LiquidToggle {
     bool selected = false;
     int accentColor = 0xFF30D158;
     int trackColor = 0x5C787880;
+    bool opaqueTrack = true;        // true = 关着的轨道画成不透明 (忽略 trackColor 的透明度, 旧行为); false = 按它自带的透明度画
     float pressHighlightIntensity = 1.0f;
     bool wasToggled = false;
     bool touchActive = false;
@@ -336,9 +343,10 @@ struct LiquidBottomTabs {
     void Step(float dt) { animation.Step(dt); }
     float GetIndicatorValue() const { return animation.GetValue(); }
     void SetSelectedIndex(int index, bool animated = true) {
-        if (index < 0) index = 0;
         if (index > count - 1) index = count - 1;
+        if (index < 0) index = 0;
         selected = index;
+        animation.SetRange(0.0f, (float)(count > 1 ? count - 1 : 0));
         if (animated) animation.AnimateToValue((float)index);
         else animation.SnapValue((float)index);
     }

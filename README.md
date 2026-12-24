@@ -2,28 +2,31 @@
 
 **液态玻璃 (ytbl) 为底座 + 灵动岛交互**, 跑在 Android native-surface ImGui 悬浮窗上。
 
-- 顶部挖孔处一个常驻的胶囊玻璃"岛", 点一下 → 面板从岛里长出来、落到屏幕中央, 再点岛 → 面板缩回岛里 (`PanelMode::Floating`, 默认; `Config::floatingFromIsland = false` 换回旧的原地缩放 + 淡入)
-  也可以切成 `PanelMode::Morph`: 岛本身弹簧形变成面板 (iOS 灵动岛式长大)
+- 顶部挖孔处一个常驻的胶囊玻璃"岛", 点一下 → 面板从岛里长出来、落到屏幕中央, 再点岛 → 面板缩回岛里 (`Config::floatingFromIsland = false` 换回旧的原地缩放 + 淡入)
 - 面板可挂一张背景水印图 (`SetBackgroundImage`, 演示里是 SCP 基金会 logo, 随主题染色; 演示默认不显示, 启动加 `--logo`)
 - 面板左侧竖排图标 Tab, 玻璃指示器弹簧滑动; 右侧内容区
-- 内容区组件: 玻璃卡片 / 开关行 / 滑块行 / 玻璃按钮 / 占位
+- 内容区组件: 玻璃卡片 / 开关行 / 值行 / 滑块行 / 按钮 / 占位
 - 玻璃身后有一层缓慢漂移的"极光"光斑, 被玻璃折射 + 模糊 + 色散, 这就是液态感的来源
 - 三档质量, Vulkan 后端自动退化成平面绘制 (不会空白)
 
 ```
-液态灵动岛UI套件/
+LiquidIsland/
 ├── build.bat                     一键编译 (中文路径下 ndk-build 需要走 junction, 脚本已处理)
-├── libs/arm64-v8a/LiquidIsland   编译产物 (可执行文件)
+├── LICENSE                       MIT (只管套件自己写的部分, 第三方内容见 "授权")
+├── libs/arm64-v8a/LiquidIsland   编译产物 (build.bat 生成, 不进仓库)
 └── jni/
     ├── Android.mk / Application.mk
     ├── include/ytbl/             液态玻璃库 (修订版, 见下)
     ├── src/ytbl/ytbl.cpp
     ├── include/LiquidIsland/liquid_island.h   ★ 套件接口 (namespace li)
     ├── src/LiquidIsland/liquid_island.cpp
+    ├── include/Android_touch/TouchPointer.h   多指 -> ImGui 单指针 (新增)
     ├── src/Android_draw/draw_Gui.cpp          ★ 演示: 5 个 Tab, 照着改成你自己的功能
     ├── src/main.cpp                           固定 OpenGL ES 3 (玻璃需要捕获帧缓冲)
-    └── ... (灵动岛工程原有的 native_surface / touch / 字体 / ImGui 1.92)
+    └── ... (灵动岛工程原有的 native_surface / touch / 字体 / ImGui 1.92.0 WIP)
 ```
+
+带着的 ImGui 是 1.92.0 WIP 里动态字体图集**之前**的版本: 字要在启动时一次烘好 (所以才有下面 `--glyphs` 和 "内存" 一节那些事)。
 
 ## 编译 / 运行
 
@@ -78,11 +81,16 @@ if (li::BeginIsland("main", tabs, 4)) {          // true = 面板内容可见
     }
 }
 li::EndIsland();
+// 可选: 想让 "点菜单不点到游戏", 把岛 (GetIsland().island) 和面板 (GetIsland().rect) 的矩形告诉触摸层,
+// 完整写法见 draw_Gui.cpp 末尾. 不调用 = 所有手指都转发给游戏 (旧行为)
+//   Touch::SetUiRects(rects, n);  Touch::SetPassThrough(false);
 ImGui::End();
 
 // 3. 退出 / Surface 重建前 (GL 上下文还在时)
 li::Shutdown();
 ```
+
+Tab 竖着排在面板左边, 放不下的不画也点不到: 默认尺寸下最多 6 个 (要更多就调高 `expandedHeightPt` 或调小 `tabBarWidthRatio`)。内容区的 `Layout` 不裁剪也不滚动, 一页放不下要自己分页 (`L.Remaining()`)。Surface 重建后除了 `Init`, 用过 `SetLabelFont` / `SetBackgroundImage` 的话也要重新调一次。
 
 完整例子见 `jni/src/Android_draw/draw_Gui.cpp` 和 `jni/src/main.cpp`。
 
@@ -95,7 +103,7 @@ li::Shutdown();
 | `SetScreen(w, h)` | 旋转 / 分辨率变化 |
 | `NewFrame()` | 每帧, `ImGui::NewFrame()` 之前 |
 | `BeginIsland(id, tabs, n)` / `EndIsland()` | 岛 + 面板 + Tab 栏; 返回 true 才画内容 |
-| `GetIsland()` | 只读状态: `open` `progress` `contentAlpha` `tab` `rect` `content` |
+| `GetIsland()` | 只读状态: `open` `progress` `contentAlpha` `tab` `rect` (面板) `island` (岛) `content` (内容区) `pt` |
 | `SetOpen(bool)` `Toggle()` `SetTab(i)` | 程序控制 |
 | `SetTitle` `SetCollapsedLabel` `SetStatusDot` | 展开标题 / 收起时文字 / 呼吸点颜色 |
 | `SetLabelFont(font)` | 可选: 行 / 卡片的标签文字单独用一个字体 (比如常规字重), 标题 / 数值 / 按钮仍用 `Init` 传的 `textFont`; 演示里启动加 `--font both` 时标签用系统字体常规体, 默认不设 |
@@ -105,8 +113,9 @@ li::Shutdown();
 | `PageTitle(L, text)` `Divider(L)` | 标题 + 分割线 |
 | `Card(id, rect, icon, label, value, color)` | 状态卡片 |
 | `ToggleRow(id, rect, icon, label, bool*)` | 开关行 (整行任何位置点一下都翻转, 开关上横向拖动跟手); 返回 true = 本帧翻转 |
+| `ValueRow(id, rect, icon, label, value)` | 值行: 左边图标 + 标签, 右边当前值 + 小箭头, 整行可点 (设置页里 "点一下换下一档" 的那种); 返回 true = 本帧被点 (松手时) |
 | `SliderRow(id, rect, icon, label, float*, min, max, fmt)` | 滑块行; 返回 true = 本帧变化 |
-| `Button(id, rect, label, tint)` | 玻璃按钮; 返回 true = 点击 |
+| `Button(id, rect, label, tint)` | 按钮 (`High` 档是玻璃的, `Medium` / `Low` 是平面的); 返回 true = 点击 (松手且仍在按钮上) |
 | `Placeholder(rect, text)` | 灰字占位 |
 | `GlassRect(dl, rect, corner, fallback, surface, blur, lensH, lensA, dispersion, alpha, aurora, capture)` | 任意位置一块玻璃 |
 | `Text / TextCentered / TextRight / Icon / WithAlpha` | 绘制小工具 |
@@ -114,7 +123,7 @@ li::Shutdown();
 
 ## 主题
 
-默认是紫色主题, 所有颜色在 `li::Theme` 里。ytbl 库本身只有 `SetLightTheme(bool)` 明暗开关, 主题预设是套件这一层加的:
+默认是冰川 (Glacier) 主题, 所有颜色在 `li::Theme` 里 (冰川是在套件第一次被用到时套上的, 所以下面这些调用放在 `li::Init()` 之前还是之后都行)。ytbl 库本身只有 `SetLightTheme(bool)` 明暗开关, 主题预设是套件这一层加的:
 
 ```cpp
 li::ApplyPreset(li::Preset::Blue);          // 紫 / 蓝 / 绿 / 红 / 橙 / 黑白 / 白透明玻璃 / 冰川, 运行时随时切
@@ -122,7 +131,7 @@ li::ApplyAccent(IM_COL32(255, 105, 180, 255)); // 给一个主色, 自动推导 
 li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 ```
 
-演示的"设置"页有一个按钮循环切换预设。预设只动强调色 / 极光 / 指示器, 玻璃物理参数 (模糊、折射、色散) 单独在 `Theme` 里调。`Clear` 预设额外把岛 / 面板 / 卡片换成 ytbl `DrawPanel` 的配方 (无底色 + 淡白表面), 就是"白透明玻璃"。`Glacier` (冰川, 2026-12-23 新增) 是一整套冷色: 墨蓝玻璃 + 薄荷青强调色 + 青 / 蓝 / 靛的低饱和极光, 文字换成冷白; 面板更通透 (约 80% 不透明, 其它深色预设约 90%), 卡片描边更柔和 (`Theme::cardEdgeAlpha`)。
+演示的"设置"页有一行 "主题", 点一下换下一个预设。`ApplyPreset` 每次先把玻璃的底色 / 表面色、文字色、Tab 栏底色、轨道色、卡片描边、水印和极光的强度等恢复成深色磨砂的初值, 再换上该预设的强调色 / 极光 / 指示器 —— 这些项自己改过的话, 要在 `ApplyPreset` 之后再改一遍。玻璃物理参数 (模糊、折射、色散) 预设不动, 单独在 `Theme` 里调。`Clear` 预设额外把岛 / 面板换成接近 ytbl `DrawPanel` 的配方 (很淡的白底色 + 淡白表面), 卡片和行用强调色的淡色玻璃, 就是"白透明玻璃"。`Glacier` (冰川, 现在的默认主题) 是一整套冷色: 墨蓝玻璃 + 薄荷青强调色 + 青 / 蓝 / 靛的低饱和极光, 文字换成冷白; 面板更通透 (约 80% 不透明, 其它深色预设约 90%), 卡片描边更柔和 (`Theme::cardEdgeAlpha`)。想要原来的紫色: `li::ApplyPreset(li::Preset::Purple)`。
 
 演示里的图标统一成实心: FontAwesome 三套字体合并时 solid 放最前 (旧顺序下 regular 里有的图标是线框、没有的是实心, 一页里两种风格混着)。
 
@@ -130,13 +139,13 @@ li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 
 ## 调参数
 
-全在 `li::GetTheme()` 和 `li::GetConfig()` 里, 运行时可改 (尺寸 / 面板模式这类几何参数每帧重算, 改完下一帧生效, 不用再调 `SetScreen`):
+全在 `li::GetTheme()` 和 `li::GetConfig()` 里, 运行时可改 (尺寸这类几何参数每帧重算, 改完下一帧生效, 不用再调 `SetScreen`):
 
-- **颜色**: `accent` `accentDeep` `accentSoft` (紫), `aurora0/1/2` 三个光斑颜色, `auroraAlpha` `auroraSpeed`, 文字色, `toggleAccentArgb` `sliderAccentArgb`
+- **颜色**: `accent` `accentDeep` `accentSoft` (默认是冰川的薄荷青), `aurora0/1/2` 三个光斑颜色, `auroraAlpha` `auroraSpeed`, 文字色, `toggleAccentArgb` `sliderAccentArgb` `trackArgb`
 - **玻璃**: 岛 / 面板 / 卡片 各自的 `*Fallback` (捕获区透明处的底色, 悬浮窗必须有) `*Surface` (表面着色) `*BlurDp` `*LensHeightDp` `*LensAmountDp` `*Dispersion`
 - **尺寸** (`Config`, 单位 pt): `collapsedWidthPt/HeightPt` 岛 260×99, `notchCenterYRatio` 挖孔中心, `expandedWidthPt/HeightPt` 面板 1400×1000, `expandedCornerPt` 36, `tabBarWidthRatio`
-- **弹簧**: `openDamping/openStiffness` (0.80 / 230, 阻尼 < 1 会轻微过冲), `tabDamping/tabStiffness`
-- **行为**: `closeOnTapOutside`, `floatingFromIsland`, `quality`, `enableGlass`
+- **弹簧**: `openDamping/openStiffness` (0.80 / 230, 阻尼 < 1 会轻微过冲), `tabDamping/tabStiffness` (0.78 / 360)
+- **行为**: `closeOnTapOutside`, `showCloseButton`, `floatingFromIsland`, `quality`, `enableGlass` (只在 `Init()` 时读, 之后改不生效)
 
 ### 质量档位 (性能)
 
@@ -144,11 +153,11 @@ li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 
 | `Config::quality` | 行为 |
 |---|---|
-| `High` | 全部玻璃捕获帧缓冲 (演示"绘制"页约 12 块/帧) |
-| `Medium` | 岛 / 面板 / Tab 指示器 / 开关滑块拇指 捕获; 卡片和行只用底色 + 高光 + 内阴影 (约 7 块/帧) |
-| `Low` | 全部不捕获 (0 块/帧, 仍是玻璃着色器画的) |
+| `High` | 全部玻璃捕获帧缓冲 (演示"绘制"页展开静止时 8 块/帧: 岛 + 面板 + Tab 指示器 + 5 行; 开关 / 滑块的拇指只在按着时才捕获) |
+| `Medium` | 岛 / 面板 / Tab 指示器 捕获 (同一页 3 块/帧), 拇指只在按着时捕获; 卡片和行不捕获, 只用底色 + 高光 + 内阴影; `Button` 退成平面按钮 |
+| `Low` | 全部不捕获 (0 块/帧)。岛 / 面板退成平面绘制 (`Theme::flatIsland` / `flatPanel`, 接近不透明, 没有极光), Tab 指示器和 `Button` 也是平面的; 卡片 / 行 / 拇指仍由玻璃着色器画, 只是不捕获 |
 
-主页卡片下面有一行 `玻璃任务 n / 128`, 出现 `已丢弃` 就该降档。大面板默认 `panelDispersion = 0` 关掉色散。
+主页卡片下面有一行 `玻璃任务 n / 128` (本帧到这里为止提交的玻璃块数, 捕获和不捕获的都算)。出现 `已丢弃` 说明一帧里的玻璃块超过了任务池: 要少画几块, 或把 `ytbl.cpp` 里的 `kMaxGlassJobs` 调大 —— 降质量档位主要减少的是捕获次数, 卡片 / 行 / 拇指在任何档位都各占一个任务。大面板默认 `panelDispersion = 0` 关掉色散。
 
 ## 关于透明悬浮窗的一个事实
 
@@ -156,7 +165,24 @@ li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 
 - 岛和面板身后的"极光"光斑是套件自己画的, 玻璃折射的是它 (这就是为什么看起来是活的)
 - 面板里的卡片 / 拇指折射的是面板玻璃 (层叠玻璃)
-- 游戏画面透过面板显示出来的部分是 `panelFallback.w` 留下的透明度 (默认 0.84), 是"透", 不是"磨砂"
+- 游戏画面透过面板显示出来的部分, 是 `panelFallback.w` 和 `panelSurface.w` 叠起来之后剩下的透明度 (默认的冰川是 0.68 和 0.38, 合起来约 80% 不透明; 其它深色预设是 0.84 和 0.40, 约 90%; 面板底下还垫着一层压暗用的阴影), 是"透", 不是"磨砂"
+
+## 授权
+
+根目录的 `LICENSE` (MIT) **只管本套件自己写的部分**: `ytbl` 液态玻璃库 (`jni/include/ytbl`、`jni/src/ytbl`)、灵动岛套件 (`jni/include/LiquidIsland`、`jni/src/LiquidIsland`, `namespace li`)、`TouchPointer.h`、演示页、`build.bat`, 以及对下面各部分做的修改。仓库里带着的别人的库、框架、字体和图片各自按原来的许可, 不在 MIT 的范围里:
+
+| 内容 | 位置 | 许可 |
+|---|---|---|
+| Dear ImGui 1.92.0 WIP (含 backends、`imstb_*`、`misc/freetype`) | `jni/include/ImGui`、`jni/src/ImGui` | MIT |
+| FreeType 2.13.3 (头文件 + 预编译的 `libfreetype.a`) | `jni/*/ImGui/misc/git_freetype` | FTL / GPLv2 双许可 |
+| stb_image v2.28 | `jni/*/My_Utils/stb_image.*` | public domain / MIT |
+| `ANativeWindowCreator.h` | `jni/include/native_surface` | MIT, Copyright (c) 2023 AFan4724 (AndroidSurfaceImgui-Enhanced), 声明在文件头 |
+| `vulkan_wrapper.h` / `.cpp` | `jni/*/Android_Graphics` | Apache-2.0, Copyright 2016 Google Inc., 声明在文件头 |
+| 原灵动岛工程的框架层: `AndroidImgui`、`GraphicsManager`、`OpenGLGraphics`、`VulkanGraphics`、`my_imgui*`、`TouchHelperA`、`Utils.h`、`VectorStruct.h`、`spinlock.h` | `jni/*/Android_*` | 随原工程带来的, 文件里没有许可声明 |
+| Font Awesome Free 6.5.1 (三套图标字体、`gui_icon.h`、`svgs.zip`) | `jni/include/ImGui/My_font` | 字体 SIL OFL 1.1, 图标 CC BY 4.0, 代码 MIT |
+| SCP 基金会 logo (面板水印, 默认不显示, `--logo` 才开) | `jni/include/My_Utils/My_icon/scp_logo_png.h` | 出自 SCP Wiki, CC BY-SA 3.0; 这里改成了白色笔画 + 透明通道, 这个文件仍按 CC BY-SA 3.0 |
+
+除了文件头里自带声明的, 上面各项的许可证全文还没有随仓库附带。
 
 ## ytbl 液态玻璃库的修订记录
 
@@ -181,7 +207,7 @@ li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 
 ## 2026-12-23 修订 (交互 / 动画)
 
-下面每一条都先在未改动的代码上复现, 改完再跑同一个用例确认 (方法见文末 "验证情况"):
+下面每一条都先在未改动的代码上复现, 改完再跑同一个用例确认 (方法见后面的 "验证情况"):
 
 | 问题 | 修法 |
 |---|---|
@@ -197,19 +223,64 @@ li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 | `LiquidDialog` 不是真的模态: 身后的滑块 / 标签栏会抢走点击 ("取消" 压在滑块上就点不动, 还把滑块拖走); 点弹窗区域以外的屏幕 (比如岛) 也会把它关掉 | 弹窗画在自己的一层顶层窗口里 |
 | Surface 重建 (切 "防止录屏") 后启动参数又被应用一遍, 把运行中改过的主题 / 质量 / Tab 打回去 | 启动参数只应用一次 |
 | 动画时间用 float 累加, 连续运行一天左右精度就不够一帧, 极光 / 呼吸点会卡 | 改用 double |
-| 收起不像灵动岛: 面板在屏幕中央原地缩小淡出, 和岛没有关系 | Floating 模式的开合动画改成从岛的矩形形变到面板矩形 (位置 / 大小 / 圆角 / 玻璃参数一起插值), 内容先淡出再缩回去, 途中裁在玻璃体内。旧动画留作 `floatingFromIsland = false` |
+| 收起不像灵动岛: 面板在屏幕中央原地缩小淡出, 和岛没有关系 | 开合动画改成从岛的矩形形变到面板矩形 (位置 / 大小 / 圆角 / 玻璃参数一起插值), 内容先淡出再缩回去, 途中裁在玻璃体内。旧动画留作 `floatingFromIsland = false` |
+| 玻璃按钮按下那一刻就触发, 和平面按钮 (松手才触发) 不一致, 也没法按下后滑出取消 | `LiquidButton` 改用 `InvisibleButton` 的返回值 (松手且仍在按钮上), 两者一致 |
+| 竖屏时岛不在挖孔处, 挂在屏幕约 16% 高度 (`SetScreen` 把岛的 y 覆盖成了屏幕与面板的中点, `notchCenterYRatio` 算了没用) | 岛固定在 `notchCenterYRatio`; 面板仍居中, "从岛里展开" 的动画把两者连起来 |
+| `PanelMode::Morph` (岛本身变成面板那一套) 默认配置下打开后无法关闭, 且已和改进后的 Floating 动画重复 | 移除 Morph 模式, 只保留 Floating |
+| **点菜单的同时也点到了底下的游戏**: 程序独占触摸屏后把所有手指原样转发, `TouchHelperA.cpp` 开头的 "TODO 触摸穿透" 一直没做; 主页那张 "穿透模式" 卡片显示的其实是 "防止录屏" 的变量 | 新增 `Touch::SetUiRects()` / `Touch::SetPassThrough()`: 手指按下时落在菜单矩形里且没开穿透, 这根手指就只给菜单、不转发 (直到抬起), 落在外面的手指照常转发。设置页加 "触摸穿透" 开关 (默认关), 主页卡片改成显示它的真实状态 |
 | **屏幕上还按着别的手指时菜单没反应** (比如左手在摇杆上, 右手点岛): `TouchHelperA` 把 "本包最后一个 slot 的状态" 直接写进 `io`, 只要有手指按着 `MouseDown` 就一直是 true, ImGui 看不到新的按下; 指针位置还会在两根手指之间跳 | 新增 `TouchPointer.h`: 最后按下的手指充当指针, 接管时先发抬起再发按下。触摸线程只排队, 主线程每帧 `Touch::PumpImGui()` 走 ImGui 的事件队列 (**接入时主循环要加这一行**, 见 `main.cpp`)。顺带去掉了触摸线程直接读写 ImGui 上下文的竞争 |
+
+## 2026-12-23 修订 (整体复查: 触摸 / 性能 / 版式)
+
+把整个工程从头过了一遍之后改的。触摸层的几条手指没法用脚本注入, 是在桌面测试台上按同样的事件序列验证的; 性能那几条的数字是真机量的 (见 "帧率" "内存" 两节)。
+
+| 问题 | 修法 |
+|---|---|
+| 菜单上正拖着滑块 / 按着按钮时, 另一只手去点游戏 (落在菜单外), 指针被抢走: 拖动中断, 按着的按钮被当成松手而触发 | 指针手指按在菜单上、新手指落在菜单外时不接管 (`PointerTracker::Report` 多一个参数)。两根手指都落在菜单上时还是后按的接管, 先按的那根等于原地松手 |
+| 触摸屏报的 slot 超过 10 个时, 会写到 `Finger[]` 数组外面 | 超出的 slot 直接忽略 |
+| 判断一个触摸包结束只比 `code == SYN_REPORT` 不比类型, 而它和 `ABS_X` 的 code 都是 0: 带单点兼容事件的屏每个包会被多处理一次 | 加上 `type == EV_SYN` |
+| `Touch::Init` 建虚拟触摸屏失败 (一般是没用 root 运行) 时, 已经独占的真触摸屏不放开, `main` 也不看返回值: 只要进程活着整块屏幕都点不动 | 失败时放开独占、关掉设备; `main` 打印提示 |
+| 手指在菜单上拖动时, 每个触摸包都往虚拟触摸屏写一个空包; 坐标换算比例在读触摸的线程启动之后才算 | 没有要转发的手指时不写; 先算比例再起线程 |
+| 长按一个开关 2 秒会翻两次: 保险把 `io.MouseDown` 清掉, 触摸层下一包又把它置回按下, ImGui 当成又点了一次 | 只清激活项, 不改 `io.MouseDown` |
+| 滑块: 手指稍微偏在拇指上方 / 下方 (拇指只有 24dp 高) 就被当成 "点轨道", 拖的时候不跟手、松手才跳 | "按在拇指上" 只看横向, 两边各放宽 6dp |
+| **开着帧率上限时每秒掉一帧**: 渲染循环每秒同步跑一次 `dumpsys display` (镜像轮询, 约 20ms) | 挪到单独的线程, 和 Surface 的销毁 / 重建互斥 |
+| 帧率上限偏高而且出帧不匀: 每个周期都少算了 1.5ms, 120Hz 屏上 30 / 60 / 90 实际跑 31.3 / 64.6 / 100.9 | 按固定的时间表排帧, 实测 30.0 / 60.0 / 90.0 |
+| 字体图集高度被凑成 2 的幂 (4096×4096, 四成是空的) | `ImFontAtlasFlags_NoPowerOfTwoHeight`: GPU 内存 73 → 44 MB, 启动时的峰值 139 → 81 MB |
+| 开关 / 滑块的拇指平时是不透明的白, 却每帧都捕获一次帧缓冲再模糊 | 只在按着 / 淡入淡出时捕获: "绘制" 页 `High` 13 → 8 块/帧, `Medium` 8 → 3 块/帧 |
+| 完全在裁剪区外的玻璃也照样捕获 + 绘制; 面板第一次展开时捕获纹理每帧重新分配一次 | 先算裁剪, 在外面的直接跳过; 纹理按 256 像素一档扩容 |
+| 每帧一次 binder 调用去问屏幕方向; 启动时解码并上传一张从来没画过的图 | 50ms 问一次; 那张图连同头文件删掉 |
+| 退出时从 `main` 返回, 去析构还在被触摸线程用着的全局对象 | 直接 `_exit(0)`, 独占的触摸屏由内核随进程收回 |
+| `li::Init()` 会把在它之前设的主题冲成冰川 | 默认主题改在套件第一次被用到时套上 (只一次) |
+| 面板的外阴影是 5 层叠出来的, 亮背景上能看到一圈圈台阶 | 换成顶点色渐变的柔和阴影 (压暗程度不变, 每帧还少 4 层整块面板的混合) |
+| 所有图标都偏上约一成 (图标的视觉中心比一行文字的中线高) | `Icon()` 按字体量出偏差再补回去 |
+| 主页卡片的图标离文字太远、还比文字高; 行的左右内边距比上下的窄, 圆角和卡片不一样; Tab 指示器和页标题不齐, 竖屏时整个 Tab 栏会缩小, 只有图标那一小块能点 | 卡片按高度排版; 行内边距 22pt、圆角 18pt; Tab 栏按设计宽度算、第一格对齐内容区上沿、整格可点 |
+| 换页是硬切; 开合的头尾几帧岛被半透明的面板盖住, 看到的是一个被折射糊掉的岛; 内容要等弹簧走完才全显 | 新一页淡入并滑进来, 指示器滑动时顺着方向略微拉长; 先画面板后画岛; 面板长到九成时内容已全显 |
+| 设置页三个 "换下一档" 的按钮和 "退出程序" 长得一样; 主页 "内存" 卡片写死 "正常" | 新增 `ValueRow` (右边显示当前值); "内存" 显示本进程实际占用 |
+| 关着的开关和开着的差不多显眼; 岛上的计数会被极光光斑压住 | 关着的轨道按主题的透明度画 (`LiquidToggle::opaqueTrack`); 岛上的极光压到六成 |
+| 橙 / 黑白预设按钮上的字看不清 (按 tint 的亮度选了深色字, 而按钮画出来其实是暗的); 黑白预设 "开" 的开关白拇指看不见 | 按画出来的亮度选字色; 黑白预设的开关用中灰 |
+| `Low` 档 / Vulkan 的平面回退: Tab 指示器写死成紫色 (冰川主题下是一块紫方块), 按下的拇指变黑, 平面按钮比玻璃按钮亮一截 | 颜色跟主题走; 不捕获时拇指保持白色 |
+| 占满一行的玻璃按钮按下去两头各伸出几十像素, 盖到面板外面 | 横向放大最多 12dp |
+| ytbl: `LiquidBottomTabs` 指示器范围写死 4 个标签; 弹窗按钮按下那一刻就触发; 手势做到一半控件有几帧没画, 状态会卡住; 按压光斑的 `smoothstep` 两个边界写反了 (结果未定义); `DrawSlider` 第一次出现时从正中间滑到初值 | 范围跟标签个数走; 松手触发; 回来时收掉手势; 改成等价的正向写法; 第一次直接到位 |
 
 ## 帧率
 
 悬浮窗每帧 `eglSwapBuffers` 都跟屏幕的垂直同步走, 所以帧率 = 屏幕**当前**的刷新率, 高不过屏幕。屏幕跑在哪一档由系统决定: 比如厂商的游戏模式把某个游戏锁在 60Hz, 那么悬浮窗盖在上面时也是 60。
 
-设置页的 "帧率上限" 按钮 (或启动参数 `--fps`) 在 跟随屏幕 / 30 / 60 / 90 / 120 之间切, 按钮上同时显示实测帧率:
+设置页的 "帧率上限" 一行 (或启动参数 `--fps`) 在 跟随屏幕 / 30 / 60 / 90 / 120 之间切, 右边同时显示实测帧率:
 
 - 上限低于屏幕刷新率时, 靠每帧之间睡眠来限 (`frame_pace()`, 主循环里 `EndFrame()` 之后调)。省电用。
 - 选 90 / 120 时, 额外向系统申请这个刷新率 (`ANativeWindow_setFrameRate`, Android 11+)。**只是申请**: 系统策略把屏幕锁死在某一档时不会生效。
 
-实测 (Adreno 750, 屏幕被系统锁在 60Hz 时): 跟随屏幕 60.4 fps, 上限 30 → 31.0 fps, 上限 60 → 60.3 fps; 选 90 / 120 时申请确实送达了 (SurfaceFlinger 的图层表里能看到 120Hz 的申请), 但屏幕仍是 60Hz, 实测 60.3 fps。屏幕处在 90 / 120Hz 时这两档的实际表现没有测到。
+实测 (Adreno 750, 用 SurfaceFlinger 的出帧时间戳算的):
+
+| 屏幕 | 设置 | 实测 |
+|---|---|---|
+| 120Hz | 跟随屏幕 | 120.7 fps, 收起和展开都没有长帧 |
+| 120Hz | 上限 30 / 60 / 90 | 30.0 / 60.0 / 90.0 fps (90 在 120Hz 的格子上只能是 8.3 / 8.3 / 16.6ms 轮着来) |
+| 被系统锁在 60Hz | 跟随屏幕 / 上限 60 | 60.4 / 60.3 fps (这一行是改帧率节拍之前量的) |
+| 被系统锁在 60Hz | 选 90 / 120 | 申请送达了 (SurfaceFlinger 的图层表里能看到), 但屏幕仍是 60Hz, 实测 60.3 fps |
+
+改之前在 120Hz 屏上同样三档是 31.3 / 64.6 / 100.9 fps, 而且每隔一秒多有一次 40 ~ 66ms 的长帧 (就是上面说的 `dumpsys display`)。不设上限时这个卡顿被缓冲队列吸收了, 出帧时间上看不出来。
 
 ## 内存 (2026-12-23 实测, Adreno 750 / Android 14 / 1116×2480)
 
@@ -229,6 +300,8 @@ li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 
 每种组合量了一到三次 (启动约 10 秒后读 `dumpsys meminfo`), 有范围的是多次的结果。显存那约 95 MB 各组合都一样, 和字体无关 (推测是悬浮窗 Surface 的缓冲: 为了旋转不重建, Surface 是 "长边 × 长边" 的正方形)。
 
+上表不含 GPU 驱动自己记账的那部分 (字体图集的纹理就在里面, `dumpsys meminfo` 看不到, 要读 `/sys/class/kgsl/kgsl/proc/<pid>/`)。默认配置下它原来是 73 MB (启动时峰值 139 MB): 图集被凑成了 4096×4096, 其实只用到两千多行。现在图集高度不再凑 2 的幂, 实测 44 MB (峰值 81 MB); 表里的堆和 PSS 不受影响 (改后 56 MB / 176 MB)。
+
 不在范围里的字会显示成 `?`: 7832 字覆盖规范简体字, 繁体字、生僻人名用字不在内; 需要时用 `--glyphs full`, 或在 `My_GetGlyphRanges` 的补字表里加。
 
 ## 灵动岛框架层修的两个 bug
@@ -239,12 +312,13 @@ li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 
 2026-12-23 的修订主要是在桌面上验证的: 用 ANGLE (OpenGL ES 3.0) 离屏跑同一份 `ytbl` / `liquid_island` / 演示代码, 模拟触摸 (旧触摸层按直接写 `io.MousePos` / `io.MouseDown` 模拟, 新触摸层按 `PointerTracker` + 事件队列模拟), 逐帧截图对比修改前后。
 
-真机 (Adreno 750, Android 14, 1116×2480) 上: 截图确认了岛和展开的面板渲染正常 (玻璃着色器在这块 GPU 上能用); 点按、拖动、多指、开合动画、配色由作者上手试过; 内存和帧率的数字是在这台机器上量的。
+真机 (Adreno 750, Android 14, 1116×2480) 上: 截图确认了岛和展开的面板渲染正常 (玻璃着色器在这块 GPU 上能用); 点按、拖动、多指、开合动画、配色、触摸穿透由作者上手试过 (在 "整体复查" 那一轮之前); 内存和帧率的数字是在这台机器上量的。
 
-## 未在真机验证的部分 (2026-09 初版时写的)
+"整体复查" 那一轮: 桌面测试台跑了全部交互用例, 逐页截图看了八个预设、三档质量、横竖屏; 真机上量了帧率 / 内存 / CPU, 截图确认新版式渲染正常, 录屏里仍然带着悬浮窗 (镜像轮询挪到线程之后没坏)。
 
-当时本机没有连接手机, 以下只做了编译 + 着色器静态校验, 没有跑过 (2026-12-23 之后的情况见上一节):
+## 还没验证的
 
-- 形变 / 弹簧 / 极光的观感参数 (都在 `Theme` / `Config` 里, 按感觉调)
-- Adreno 上 `glCopyTexSubImage2D` 的实际帧耗时 (用主页的"玻璃任务"计数 + 帧率卡片观察, 不够就降 `quality`)
-- 触摸: 沿用原工程 `TouchHelperA` 直接写 `io.MousePos/MouseDown`, 组件用 ImGui 标准 `InvisibleButton` 命中 (先提交的先命中, 面板整体吸收点击在 `EndIsland` 最后提交)
+- "整体复查" 那一轮里触摸层的改动 (指针不被菜单外的手指抢走、长按开关、滑块按下判定) 只在桌面测试台上验证过: 这个程序独占触摸屏, 手指没法用脚本注入, 要上手试
+- 新的版式、换页过渡、开合时的绘制顺序这些观感上的改动, 作者还没在手机上看过
+- 屏幕旋转、切 "防止录屏" 触发的 Surface 重建, 这一轮没有在真机上重测
+- Adreno 上 `glCopyTexSubImage2D` 的实际帧耗时没有单独量过 (只看了帧率和 CPU: "绘制" 页展开时进程 CPU 从约 23% 降到约 20%)

@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <mutex>
 
 #include "ImGui/imgui.h"
 #include "ImGui/imgui_internal.h"
@@ -19,7 +20,7 @@ extern ImGuiWindow *g_window;// 窗口信息
 
 extern int abs_ScreenX, abs_ScreenY;// 绝对屏幕X _ Y
 extern int native_window_screen_x, native_window_screen_y;
-extern TextureInfo Aekun_image;
+extern std::mutex g_surface_mutex;// Surface 的销毁 / 重建 和 镜像轮询线程 互斥
 
 extern ImFont* zh_font;
 extern ImFont* icon_font_0;

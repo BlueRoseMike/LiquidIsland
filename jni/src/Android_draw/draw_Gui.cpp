@@ -1,13 +1,15 @@
 /**
  * 液态灵动岛 UI 套件 - 演示层
- * 把这里当模板: 4 个 Tab 的内容随便替换成你自己的功能开关.
+ * 把这里当模板: 5 个 Tab 的内容随便替换成你自己的功能开关 (第 5 个是 ytbl 组件的一行式演示).
  */
 #include "draw.h"
 
 #include <string.h>
 #include <time.h>
+#include <mutex>
 #ifdef __ANDROID__
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 #include "My_font/zh_Font.h"
@@ -16,7 +18,6 @@
 #include "My_font/fontawesome-solid.h"
 #include "My_font/gui_icon.h"
 
-#include "My_icon/pic_ZhenAiKun_png.h"
 #include "My_icon/scp_logo_png.h"     // 面板背景水印 (SCP 基金会 logo, 白笔画 + alpha)
 
 #include "LiquidIsland/liquid_island.h"
@@ -37,6 +38,9 @@ int abs_ScreenX            = 0, abs_ScreenY = 0;
 int native_window_screen_x = 0, native_window_screen_y = 0;
 
 LaunchOptions g_launch;
+
+// Surface 的销毁 / 重建 和 main.cpp 里的镜像轮询线程互斥 (两边都要动 Surface 的缓存表)
+std::mutex g_surface_mutex;
 
 void parse_launch_args(int argc, char* argv[]) {
     static const char* presetNames[] = { "purple", "blue", "green", "red", "orange", "mono", "clear", "glacier" };
@@ -93,7 +97,6 @@ static void apply_launch_options() {
     if (g_launch.open) li::SetOpen(true);
 }
 
-TextureInfo Aekun_image{};
 ImFont* zh_font     = NULL;
 ImFont* icon_font_0 = NULL;
 ImFont* icon_font_1 = NULL;
@@ -140,17 +143,19 @@ bool M_Android_LoadFont(float SizePixels) {
 }
 
 static void frame_rate_on_surface_ready();   // 定义在下面 "帧率上限" 一节
+static int64_t mono_ns();
 
 void init_My_drawdata() {
     ImGui::StyleColorsDark();
+    // 图集高度不凑成 2 的幂: 默认配置实际只用到两千多行, 凑成 4096 行会白占四成的纹理 (GLES3 支持非 2 的幂纹理).
+    // 要在图集构建 (第一次 NewFrame) 之前设; Surface 重建后上下文是新的, 这里会再设一遍
+    ImGui::GetIO().Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
     // 字体图集是这个程序最大的一块内存 (每个字体 x 每个字都要烘一张位图):
     // 默认只烘通用规范汉字 (--glyphs), 只用内嵌的一种字体 (--font 可以换成系统字体或两种都用)
     if (g_launch.fontMode == 0) ImGui::SystemFont = NULL;
     else ImGui::My_Android_LoadSystemFont(40.0f, ImGui::My_GetGlyphRanges(g_launch.glyphs));
     M_Android_LoadFont(40.0f);
     ImGui::GetStyle().ScaleAllSizes(3.25f);
-    ::Aekun_image = graphics->LoadTextureFromMemory(
-        (void*)picture_ZhenAiKun_PNG_H, sizeof(picture_ZhenAiKun_PNG_H));
 
     // 液态灵动岛: GL + ImGui + 字体都就绪之后初始化 (Surface 重建后会再走一次)
     screen_config();
@@ -187,9 +192,12 @@ void drawBegin() {
         }
         li::Shutdown();                 // GL 上下文还在时释放玻璃资源
         graphics->Shutdown();
-        android::ANativeWindowCreator::Destroy(::window);
-        ::window = android::ANativeWindowCreator::Create(
-            "AImGui", native_window_screen_x, native_window_screen_y, permeate_record);
+        {
+            std::lock_guard<std::mutex> lk(g_surface_mutex);   // 镜像轮询线程正在用的话等它这一轮跑完
+            android::ANativeWindowCreator::Destroy(::window);
+            ::window = android::ANativeWindowCreator::Create(
+                "AImGui", native_window_screen_x, native_window_screen_y, permeate_record);
+        }
         graphics->Init_Render(::window, native_window_screen_x, native_window_screen_y);
         ::init_My_drawdata();
         ::permeate_record_ini = false;
@@ -204,8 +212,15 @@ void drawBegin() {
             atlas->ClearTexData();
         }
     }
+    // 屏幕方向 / 尺寸: 每 50ms 问一次 SurfaceFlinger 就够了.
+    // (每问一次是一次同步的 binder 调用; 旧版每帧都问, 120 帧就是每秒 120 次, 问回来的几乎永远是同一个答案)
     static uint32_t orientation = -1;
-    screen_config();
+    static int64_t lastPoll = 0;
+    const int64_t pollNow = mono_ns();
+    if (lastPoll == 0 || pollNow - lastPoll >= 50 * 1000000LL) {
+        lastPoll = pollNow;
+        screen_config();
+    }
     if (orientation != displayInfo.orientation) {
         orientation = displayInfo.orientation;
         Touch::setOrientation((int)displayInfo.orientation);
@@ -222,7 +237,7 @@ static struct {
     bool  aimEnable = false, aimVisibleOnly = true;
     float aimFov = 120.0f, aimSmooth = 35.0f;
     bool  safeMode = true;
-    int   quality = 0;
+    bool  touchPassThrough = false;   // 触摸穿透: false = 点在菜单上的手指不转发给游戏 (默认)
     float fpsSmooth = 0.0f;
     int   fpsCap = 0;          // 帧率上限: 0 = 跟随屏幕, 或 30 / 60 / 90 / 120
 } Demo;
@@ -239,6 +254,25 @@ static int64_t mono_ns() {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+// 本进程的常驻内存 (RSS, MB), 给主页 "内存" 卡片用. 每秒读一次 /proc/self/statm; 读不到返回 -1
+static int process_rss_mb() {
+    static int cached = -1;
+#ifdef __ANDROID__
+    static int64_t lastNs = 0;
+    const int64_t now = mono_ns();
+    if (lastNs != 0 && now - lastNs < 1000000000LL) return cached;
+    lastNs = now;
+    cached = -1;
+    if (FILE* f = fopen("/proc/self/statm", "r")) {
+        long totalPages = 0, residentPages = 0;
+        if (fscanf(f, "%ld %ld", &totalPages, &residentPages) == 2)
+            cached = (int)((int64_t)residentPages * (int64_t)sysconf(_SC_PAGESIZE) / (1024 * 1024));
+        fclose(f);
+    }
+#endif
+    return cached;
 }
 
 static void apply_frame_rate_vote() {
@@ -261,20 +295,26 @@ static void frame_rate_on_surface_ready() {
 }
 
 void frame_pace() {
-    static int64_t last = 0;
-    int64_t now = mono_ns();
-    if (Demo.fpsCap > 0 && last != 0) {
-        // 比理论间隔早 1.5ms 醒: 留给下一帧的绘制 + swap 去赶上它该赶的那次垂直同步
-        const int64_t target = last + 1000000000LL / Demo.fpsCap - 1500000LL;
-        if (target > now) {
-            struct timespec ts;
-            ts.tv_sec = (time_t)(target / 1000000000LL);
-            ts.tv_nsec = (long)(target % 1000000000LL);
-            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
-            now = mono_ns();
-        }
+    static int64_t next = 0;                 // 时间表: 下一帧该开始的时刻
+    if (Demo.fpsCap <= 0) { next = 0; return; }
+    const int64_t now = mono_ns();
+    const int64_t period = 1000000000LL / Demo.fpsCap;
+    if (next == 0) next = now;
+    // 按时间表往后排一格. 旧版每帧都从 "睡醒的那一刻" 重新算, 等于每个周期都少了下面那 1.5ms:
+    // 上限 30 实际跑 31, 120Hz 屏上选 60 实际跑 65, 而且出帧间隔时长时短
+    next += period;
+    // 比时间表早 1.5ms 醒: 留给下一帧的绘制 + swap 去赶上它该赶的那次垂直同步
+    const int64_t wake = next - 1500000LL;
+    if (wake > now) {
+        struct timespec ts;
+        ts.tv_sec = (time_t)(wake / 1000000000LL);
+        ts.tv_nsec = (long)(wake % 1000000000LL);
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+    } else {
+        // 已经晚了: 屏幕的垂直同步本来就不比上限快 (比如 60Hz 屏上选 60 / 120), 或者刚卡了一下.
+        // 从现在重新排, 不攒欠账 (否则之后会连着好几帧不睡去 "追进度")
+        next = now + 1500000LL;
     }
-    last = now;
 }
 
 // ═══════════════════════════════════════════════════
@@ -291,13 +331,6 @@ void Layout_tick_UI(bool* main_thread_flag) {
         const float fps = ImGui::GetIO().Framerate;
         Demo.fpsSmooth += (fps - Demo.fpsSmooth) * 0.05f;
     }
-    // 启动参数里的质量档位同步到演示状态 (只做一次)
-    static bool launchSynced = false;
-    if (!launchSynced) {
-        launchSynced = true;
-        if (g_launch.quality >= 0 && g_launch.quality <= 2) Demo.quality = g_launch.quality;
-    }
-
     // ── 全屏无边框透明窗口 ─────────────────────
     ImGui::SetNextWindowPos (ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(sw, sh));
@@ -339,15 +372,20 @@ void Layout_tick_UI(bool* main_thread_flag) {
         if (tab == 0) {
             char fpsBuf[32];
             snprintf(fpsBuf, sizeof(fpsBuf), "%.0f fps", Demo.fpsSmooth);
+            char memBuf[32];
+            const int rssMb = process_rss_mb();
+            if (rssMb >= 0) snprintf(memBuf, sizeof(memBuf), "%d MB", rssMb);
+            else snprintf(memBuf, sizeof(memBuf), "--");
             struct CardDesc { const char* ico; const char* lbl; const char* val; ImU32 col; };
             const CardDesc cards[4] = {
                 { ICON_FA_GAMEPAD,      "游戏进程", "运行中",                         T.green  },
-                { ICON_FA_HAND_POINTER, "穿透模式", permeate_record ? "开启" : "关闭", permeate_record ? T.green : T.orange },
+                // 触摸穿透的真实状态 (旧版这张卡显示的其实是 "防止录屏" 的变量, 名字对不上)
+                { ICON_FA_HAND_POINTER, "触摸穿透", Demo.touchPassThrough ? "开启" : "关闭", Demo.touchPassThrough ? T.orange : T.green },
                 { ICON_FA_GAUGE,        "帧率",     fpsBuf,                           T.accent },
-                { ICON_FA_MEMORY,       "内存",     "正常",                           T.textSecondary },
+                { ICON_FA_MEMORY,       "内存",     memBuf,                           T.textSecondary },   // 本进程实际占用 (RSS)
             };
             ImRect cells[4];
-            L.Grid(2, 150.0f, 14.0f, cells, 4);
+            L.Grid(2, 150.0f, 12.0f, cells, 4);
             for (int i = 0; i < 4; ++i)
                 li::Card(cards[i].lbl, cells[i], cards[i].ico, cards[i].lbl, cards[i].val, cards[i].col);
 
@@ -355,9 +393,9 @@ void Layout_tick_UI(bool* main_thread_flag) {
             char jobBuf[64];
             snprintf(jobBuf, sizeof(jobBuf), "玻璃任务 %d / %d%s",
                      ytbl::GetGlassJobCount(), ytbl::GetGlassJobCapacity(),
-                     ytbl::GetDroppedGlassJobs() > 0 ? "  (已丢弃, 请降质量)" : "");
-            const ImRect info = L.Row(30.0f);
-            li::Text(ImGui::GetWindowDrawList(), li::Pt(24.0f), ImVec2(info.Min.x + li::Pt(6.0f), info.Min.y),
+                     ytbl::GetDroppedGlassJobs() > 0 ? "  (已丢弃: 玻璃块超过任务池)" : "");
+            const ImRect info = L.Row(32.0f);
+            li::Text(ImGui::GetWindowDrawList(), li::Pt(26.0f), ImVec2(info.Min.x + li::Pt(6.0f), info.Min.y),
                      li::WithAlpha(T.textMuted, li::GetIsland().contentAlpha), jobBuf);
         }
 
@@ -383,36 +421,36 @@ void Layout_tick_UI(bool* main_thread_flag) {
             // 防止录屏: 翻转后需要重建 Surface (框架原有逻辑)
             if (li::ToggleRow("perm", L.Row(92.0f), ICON_FA_VIDEO_SLASH, "防止录屏", &permeate_record))
                 permeate_record_ini = true;
+            // 触摸穿透: 关 (默认) = 点菜单的手指只给菜单, 不会同时点到底下的游戏; 开 = 所有触摸照旧全部转发
+            li::ToggleRow("pass", L.Row(92.0f), ICON_FA_HAND_POINTER, "触摸穿透", &Demo.touchPassThrough);
             li::ToggleRow("safe", L.Row(92.0f), ICON_FA_SHIELD_HALVED, "安全模式", &Demo.safeMode);
 
-            // 主题预设 (紫/蓝/绿/红/橙/黑白), 也可以 li::ApplyAccent(任意颜色) 自动推导整套
-            static int presetIdx = (g_launch.preset >= 0 && g_launch.preset < (int)li::Preset::Count_) ? g_launch.preset : 0;
-            if (li::Button("theme", L.Row(80.0f), li::PresetName((li::Preset)presetIdx))) {
-                presetIdx = (presetIdx + 1) % (int)li::Preset::Count_;
-                li::ApplyPreset((li::Preset)presetIdx);
-            }
-            L.Space(6.0f);
+            // 下面三行是 "值行": 点一下换下一档, 右边显示当前值. 和上面的开关隔开一点 (组内 12, 组间 24)
+            L.Space(12.0f);
+            // 主题预设 (冰川 / 紫 / 蓝 / 绿 / 红 / 橙 / 黑白 / 白透明玻璃); 也可以 li::ApplyAccent(任意颜色) 自动推导整套
+            if (li::ValueRow("theme", L.Row(92.0f), ICON_FA_PALETTE, "主题", li::PresetName(li::GetPreset())))
+                li::ApplyPreset((li::Preset)(((int)li::GetPreset() + 1) % (int)li::Preset::Count_));
             // 质量档位
-            static const char* qualityNames[3] = { "玻璃质量: 高 (全部捕获)", "玻璃质量: 中 (卡片不捕获)", "玻璃质量: 低 (全部不捕获)" };
-            if (li::Button("quality", L.Row(80.0f), qualityNames[Demo.quality])) {
-                Demo.quality = (Demo.quality + 1) % 3;
-                li::GetConfig().quality = (li::Quality)Demo.quality;
+            {
+                static const char* qualityNames[3] = { "高 · 全部捕获", "中 · 卡片不捕获", "低 · 全部不捕获" };
+                li::Quality& q = li::GetConfig().quality;
+                if (li::ValueRow("quality", L.Row(92.0f), ICON_FA_LAYER_GROUP, "玻璃质量", qualityNames[(int)q % 3]))
+                    q = (li::Quality)(((int)q + 1) % 3);
             }
-            L.Space(6.0f);
-            // 帧率上限: 跟随屏幕 -> 30 -> 60 -> 90 -> 120. 后面跟着实测帧率, 一眼能看出上限有没有生效
+            // 帧率上限: 跟随屏幕 -> 30 -> 60 -> 90 -> 120. 值后面跟着实测帧率, 一眼能看出上限有没有生效
             {
                 static const int caps[5] = { 0, 30, 60, 90, 120 };
-                static char fpsLabel[96];
-                if (Demo.fpsCap == 0) snprintf(fpsLabel, sizeof(fpsLabel), "帧率上限: 跟随屏幕  (当前 %.0f fps)", Demo.fpsSmooth);
-                else snprintf(fpsLabel, sizeof(fpsLabel), "帧率上限: %d  (当前 %.0f fps)", Demo.fpsCap, Demo.fpsSmooth);
-                if (li::Button("fpscap", L.Row(80.0f), fpsLabel)) {
+                char fpsValue[64];
+                if (Demo.fpsCap == 0) snprintf(fpsValue, sizeof(fpsValue), "跟随屏幕 · 实测 %.0f", Demo.fpsSmooth);
+                else snprintf(fpsValue, sizeof(fpsValue), "%d · 实测 %.0f", Demo.fpsCap, Demo.fpsSmooth);
+                if (li::ValueRow("fpscap", L.Row(92.0f), ICON_FA_GAUGE, "帧率上限", fpsValue)) {
                     int k = 0;
                     for (int i = 0; i < 5; ++i) if (caps[i] == Demo.fpsCap) k = i;
                     Demo.fpsCap = caps[(k + 1) % 5];
                     apply_frame_rate_vote();
                 }
             }
-            L.Space(6.0f);
+            L.Space(12.0f);
             if (li::Button("exit", L.Row(80.0f), "退出程序", T.red)) {
                 *main_thread_flag = false;
             }
@@ -435,6 +473,18 @@ void Layout_tick_UI(bool* main_thread_flag) {
         }
     }
     li::EndIsland();
+
+    // 告诉触摸层菜单现在占哪块屏幕: 岛一直在; 面板只要还看得见 (包括开合动画途中) 就算.
+    // 没开穿透时, 按下时落在这些矩形里的手指不会转发给游戏.
+    {
+        const li::IslandState& st = li::GetIsland();
+        Touch::UiRect rects[2];
+        int n = 0;
+        rects[n++] = { st.island.Min.x, st.island.Min.y, st.island.Max.x, st.island.Max.y };
+        if (st.progress > 0.02f) rects[n++] = { st.rect.Min.x, st.rect.Min.y, st.rect.Max.x, st.rect.Max.y };
+        Touch::SetUiRects(rects, n);
+        Touch::SetPassThrough(Demo.touchPassThrough);
+    }
 
     ImGui::End();
     ImGui::PopStyleColor(3);

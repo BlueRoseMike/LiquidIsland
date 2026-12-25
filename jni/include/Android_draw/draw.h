@@ -48,7 +48,7 @@ extern bool permeate_record_ini;
 //   --quality 0|1|2   玻璃质量 高|中|低
 //   --tab N           初始 Tab
 //   --logo            面板显示 SCP 水印 (默认不显示)
-//   --fps N           帧率上限 0|30|60|90|120 (0 = 跟随屏幕, 默认)
+//   --fps N           帧率上限 0|30|60|90|120 (0 = 跟随屏幕; 不写 = 用保存过的配置, 没保存过就是跟随屏幕)
 //   --glyphs <mode>   full|std|common  字体烘焙的汉字范围: 全部 2 万多字 | 通用规范 7832 字 (默认) | 2500 常用字
 //   --font <which>    embedded|system|both  用哪种字体:
 //                       embedded  只用内嵌的 OPPO Sans 粗体 (默认; 每台手机上长得一样)
@@ -59,7 +59,7 @@ struct LaunchOptions {
     bool logo = false;
     int  glyphs = 1;           // 0 full / 1 std / 2 common
     int  fontMode = 0;         // 0 embedded / 1 system / 2 both
-    int  fps = 0;              // 帧率上限, 0 = 跟随屏幕
+    int  fps = -1;             // 帧率上限: -1 = 没指定 (用保存过的配置, 没有就跟随屏幕), 0 = 跟随屏幕
     int  preset = -1;
     bool accentSet = false;
     unsigned int accent = 0;   // 0xRRGGBB

@@ -15,6 +15,8 @@
  *              卡片 / 行 / 拇指仍由玻璃着色器画, 只是不捕获
  *     Vulkan 后端 (ytbl 未初始化) 自动退化为平面绘制, 不会空白
  *
+ * 2026/12/24 修订:
+ *   - 新增 SegmentedRow (分段选择: 点选 + 拖动, 指示器走弹簧)
  * 2026/12/23 修订:
  *   - ToggleRow 整行可点 (开关两侧的边距不再是死区); 初值为开的开关第一次出现时直接到位
  *   - 开关 / 滑块 / 按钮随内容透明度淡入淡出 (旧版在透明度 0.5 处从平面画法突变成玻璃画法)
@@ -246,6 +248,11 @@ bool ValueRow(const char* id, const ImRect& r, const char* icon,
 bool SliderRow(const char* id, const ImRect& r, const char* icon,
                const char* label, float* value, float vmin, float vmax,
                const char* fmt = "%.0f");                     // 返回 true = 本帧变化
+// 分段选择 (点选 + 拖动): 上面一行标签, 下面圆角玻璃轨道里 count 个等宽选项, 玻璃指示器弹簧滑到当前项.
+// 点任意一项直接选中; 按住横向拖动时指示器跟手 (像滑块), 松手吸附到最近一项. count <= 8, 行高建议 ~132pt.
+// *value 被外部改了 (快捷键等) 指示器也会滑过去. 返回 true = 本帧值变化
+bool SegmentedRow(const char* id, const ImRect& r, const char* icon, const char* label,
+                  const char* const* options, int count, int* value);
 bool Button(const char* id, const ImRect& r, const char* label, ImU32 tint = 0);
 void Placeholder(const ImRect& r, const char* text);
 void Divider(Layout& L);

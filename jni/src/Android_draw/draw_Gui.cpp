@@ -81,12 +81,15 @@ void parse_launch_args(int argc, char* argv[]) {
     }
 }
 
-// 启动参数只在第一次初始化时应用. init_My_drawdata 在 Surface 重建后会再走一遍,
-// 那时不能把用户运行中改过的主题 / 质量 / 当前 Tab 又打回启动参数.
+static bool config_load();   // 定义在下面 "配置的保存和读取" 一节
+
+// 保存过的配置和启动参数都只在第一次初始化时应用 (先配置, 后启动参数: 命令行写了的以命令行为准).
+// init_My_drawdata 在 Surface 重建后会再走一遍, 那时不能把用户运行中改过的主题 / 质量 / 当前 Tab 又打回去.
 static void apply_launch_options() {
     static bool applied = false;
     if (applied) return;
     applied = true;
+    config_load();
     if (g_launch.preset >= 0 && g_launch.preset < (int)li::Preset::Count_)
         li::ApplyPreset((li::Preset)g_launch.preset);
     if (g_launch.accentSet)
@@ -256,7 +259,40 @@ static int64_t mono_ns() {
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-// 本进程的常驻内存 (RSS, MB), 给主页 "内存" 卡片用. 每秒读一次 /proc/self/statm; 读不到返回 -1
+// 整机内存 (GB), 给主页 "内存" 卡片用: 已占用 / 总量. 已占用 = 总量 - 可用,
+// "可用" 取内核估的 MemAvailable (还能分给新程序的量, 算上了随时能回收的缓存), 比 MemFree 接近真实感受.
+// 每秒读一次 /proc/meminfo; 读不到返回 false
+static bool system_memory_gb(float* usedGb, float* totalGb) {
+    static bool ok = false;
+    static float used = 0.0f, total = 0.0f;
+#ifdef __ANDROID__
+    static int64_t lastNs = 0;
+    const int64_t now = mono_ns();
+    if (lastNs == 0 || now - lastNs >= 1000000000LL) {
+        lastNs = now;
+        ok = false;
+        if (FILE* f = fopen("/proc/meminfo", "r")) {
+            char line[128];
+            long totalKb = 0, availKb = -1;
+            while (fgets(line, sizeof(line), f)) {
+                if (sscanf(line, "MemTotal: %ld kB", &totalKb) == 1) continue;
+                if (sscanf(line, "MemAvailable: %ld kB", &availKb) == 1) break;   // 它排在 MemTotal 后面
+            }
+            fclose(f);
+            if (totalKb > 0 && availKb >= 0 && availKb <= totalKb) {
+                total = (float)totalKb / (1024.0f * 1024.0f);
+                used = (float)(totalKb - availKb) / (1024.0f * 1024.0f);
+                ok = true;
+            }
+        }
+    }
+#endif
+    *usedGb = used;
+    *totalGb = total;
+    return ok;
+}
+
+// 本进程的常驻内存 (RSS, MB), 主页卡片下面那行小字用. 每秒读一次 /proc/self/statm; 读不到返回 -1
 static int process_rss_mb() {
     static int cached = -1;
 #ifdef __ANDROID__
@@ -290,7 +326,7 @@ static void apply_frame_rate_vote() {
 // Surface (重) 建好之后调用: 启动参数只在第一次生效; 向系统的申请是挂在 Surface 上的, 每次都要重新申请
 static void frame_rate_on_surface_ready() {
     static bool fromLaunch = false;
-    if (!fromLaunch) { fromLaunch = true; Demo.fpsCap = g_launch.fps; }
+    if (!fromLaunch) { fromLaunch = true; if (g_launch.fps >= 0) Demo.fpsCap = g_launch.fps; }   // 没写 --fps 就用保存过的
     apply_frame_rate_vote();
 }
 
@@ -315,6 +351,74 @@ void frame_pace() {
         // 从现在重新排, 不攒欠账 (否则之后会连着好几帧不睡去 "追进度")
         next = now + 1500000LL;
     }
+}
+
+// ═══════════════════════════════════════════════════
+//  配置的保存和读取 (设置页的 "保存" / "刷新")
+// ═══════════════════════════════════════════════════
+// 一个 "名字=数值" 一行的文本文件, 放在可执行文件旁边 (LiquidIsland.cfg). 存的是设置页和各功能页上能改的东西:
+// 主题预设、玻璃质量、帧率上限、演示用的功能开关. 启动时读一次 (命令行参数写了的以命令行为准).
+// 接入自己的功能时, 把 Demo 里的字段换掉, 这里的两张表跟着改就行.
+// "防止录屏" 不在里面: 它一变就要重建 Surface, 仍然只由设置页的开关当场决定.
+static const char* config_path() {
+    static char path[512] = "";
+    if (path[0]) return path;
+#ifdef __ANDROID__
+    const ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 32);
+    if (n > 0) {
+        path[n] = 0;
+        char* slash = strrchr(path, '/');
+        if (slash) slash[1] = 0; else path[0] = 0;
+    } else {
+        path[0] = 0;
+    }
+#endif
+    strncat(path, "LiquidIsland.cfg", sizeof(path) - strlen(path) - 1);
+    return path;
+}
+
+static bool config_save() {
+    FILE* f = fopen(config_path(), "w");
+    if (!f) return false;
+    fprintf(f, "preset=%d\nquality=%d\nfps=%d\n", (int)li::GetPreset(), (int)li::GetConfig().quality, Demo.fpsCap);
+    fprintf(f, "espBox=%d\nespBone=%d\nespHealth=%d\nespDistance=%d\nespLineWidth=%.2f\n",
+            (int)Demo.espBox, (int)Demo.espBone, (int)Demo.espHealth, (int)Demo.espDistance, Demo.espLineWidth);
+    fprintf(f, "aimEnable=%d\naimVisibleOnly=%d\naimFov=%.1f\naimSmooth=%.1f\n",
+            (int)Demo.aimEnable, (int)Demo.aimVisibleOnly, Demo.aimFov, Demo.aimSmooth);
+    fprintf(f, "safeMode=%d\ntouchPassThrough=%d\n", (int)Demo.safeMode, (int)Demo.touchPassThrough);
+    const bool ok = !ferror(f);
+    return fclose(f) == 0 && ok;
+}
+
+// 返回 false = 没有存档 (或者打不开). 文件里没有的项、认不出的项、越界的数都不动现有的值
+static bool config_load() {
+    FILE* f = fopen(config_path(), "r");
+    if (!f) return false;
+    char line[96];
+    while (fgets(line, sizeof(line), f)) {
+        char key[32];
+        float v = 0.0f;
+        if (sscanf(line, " %31[^= ] = %f", key, &v) != 2) continue;
+        const int iv = (int)v;
+        const bool on = v != 0.0f;
+        if      (!strcmp(key, "preset"))  { if (iv >= 0 && iv < (int)li::Preset::Count_ && iv != (int)li::GetPreset()) li::ApplyPreset((li::Preset)iv); }
+        else if (!strcmp(key, "quality")) { if (iv >= 0 && iv <= 2) li::GetConfig().quality = (li::Quality)iv; }
+        else if (!strcmp(key, "fps"))     { if (iv == 0 || iv == 30 || iv == 60 || iv == 90 || iv == 120) Demo.fpsCap = iv; }
+        else if (!strcmp(key, "espBox"))           Demo.espBox = on;
+        else if (!strcmp(key, "espBone"))          Demo.espBone = on;
+        else if (!strcmp(key, "espHealth"))        Demo.espHealth = on;
+        else if (!strcmp(key, "espDistance"))      Demo.espDistance = on;
+        else if (!strcmp(key, "espLineWidth"))     { if (v >= 1.0f && v <= 6.0f) Demo.espLineWidth = v; }
+        else if (!strcmp(key, "aimEnable"))        Demo.aimEnable = on;
+        else if (!strcmp(key, "aimVisibleOnly"))   Demo.aimVisibleOnly = on;
+        else if (!strcmp(key, "aimFov"))           { if (v >= 10.0f && v <= 360.0f) Demo.aimFov = v; }
+        else if (!strcmp(key, "aimSmooth"))        { if (v >= 0.0f && v <= 100.0f) Demo.aimSmooth = v; }
+        else if (!strcmp(key, "safeMode"))         Demo.safeMode = on;
+        else if (!strcmp(key, "touchPassThrough")) Demo.touchPassThrough = on;
+    }
+    fclose(f);
+    apply_frame_rate_vote();   // 帧率上限可能变了 (Surface 还没建好时这里什么都不做, 建好后会再申请)
+    return true;
 }
 
 // ═══════════════════════════════════════════════════
@@ -372,9 +476,10 @@ void Layout_tick_UI(bool* main_thread_flag) {
         if (tab == 0) {
             char fpsBuf[32];
             snprintf(fpsBuf, sizeof(fpsBuf), "%.0f fps", Demo.fpsSmooth);
+            // 整机内存: 已占用 / 总量 (GB), 比如 17.3 / 22.9
             char memBuf[32];
-            const int rssMb = process_rss_mb();
-            if (rssMb >= 0) snprintf(memBuf, sizeof(memBuf), "%d MB", rssMb);
+            float memUsed = 0.0f, memTotal = 0.0f;
+            if (system_memory_gb(&memUsed, &memTotal)) snprintf(memBuf, sizeof(memBuf), "%.1f / %.1f G", memUsed, memTotal);
             else snprintf(memBuf, sizeof(memBuf), "--");
             struct CardDesc { const char* ico; const char* lbl; const char* val; ImU32 col; };
             const CardDesc cards[4] = {
@@ -382,7 +487,7 @@ void Layout_tick_UI(bool* main_thread_flag) {
                 // 触摸穿透的真实状态 (旧版这张卡显示的其实是 "防止录屏" 的变量, 名字对不上)
                 { ICON_FA_HAND_POINTER, "触摸穿透", Demo.touchPassThrough ? "开启" : "关闭", Demo.touchPassThrough ? T.orange : T.green },
                 { ICON_FA_GAUGE,        "帧率",     fpsBuf,                           T.accent },
-                { ICON_FA_MEMORY,       "内存",     memBuf,                           T.textSecondary },   // 本进程实际占用 (RSS)
+                { ICON_FA_MEMORY,       "内存",     memBuf,                           T.textSecondary },   // 手机整机: 已占用 / 总量
             };
             ImRect cells[4];
             L.Grid(2, 150.0f, 12.0f, cells, 4);
@@ -390,10 +495,14 @@ void Layout_tick_UI(bool* main_thread_flag) {
                 li::Card(cards[i].lbl, cells[i], cards[i].ico, cards[i].lbl, cards[i].val, cards[i].col);
 
             L.Space(6.0f);
-            char jobBuf[64];
-            snprintf(jobBuf, sizeof(jobBuf), "玻璃任务 %d / %d%s",
+            char jobBuf[96];
+            int jobLen = snprintf(jobBuf, sizeof(jobBuf), "玻璃任务 %d / %d%s",
                      ytbl::GetGlassJobCount(), ytbl::GetGlassJobCapacity(),
                      ytbl::GetDroppedGlassJobs() > 0 ? "  (已丢弃: 玻璃块超过任务池)" : "");
+            // 这个程序自己占了多少 (RSS): 上面的卡片现在是整机的数, 自己的放这里
+            const int rssMb = process_rss_mb();
+            if (rssMb >= 0 && jobLen > 0 && jobLen < (int)sizeof(jobBuf))
+                snprintf(jobBuf + jobLen, sizeof(jobBuf) - (size_t)jobLen, "  ·  本程序 %d MB", rssMb);
             const ImRect info = L.Row(32.0f);
             li::Text(ImGui::GetWindowDrawList(), li::Pt(26.0f), ImVec2(info.Min.x + li::Pt(6.0f), info.Min.y),
                      li::WithAlpha(T.textMuted, li::GetIsland().contentAlpha), jobBuf);
@@ -437,22 +546,43 @@ void Layout_tick_UI(bool* main_thread_flag) {
                 if (li::ValueRow("quality", L.Row(92.0f), ICON_FA_LAYER_GROUP, "玻璃质量", qualityNames[(int)q % 3]))
                     q = (li::Quality)(((int)q + 1) % 3);
             }
-            // 帧率上限: 跟随屏幕 -> 30 -> 60 -> 90 -> 120. 值后面跟着实测帧率, 一眼能看出上限有没有生效
+            // 帧率上限: 分段选择, 点一档或者按住横着拖 (跟随屏幕 / 30 / 60 / 90 / 120).
+            // 标签后面跟着实测帧率, 一眼能看出上限有没有生效
             {
                 static const int caps[5] = { 0, 30, 60, 90, 120 };
-                char fpsValue[64];
-                if (Demo.fpsCap == 0) snprintf(fpsValue, sizeof(fpsValue), "跟随屏幕 · 实测 %.0f", Demo.fpsSmooth);
-                else snprintf(fpsValue, sizeof(fpsValue), "%d · 实测 %.0f", Demo.fpsCap, Demo.fpsSmooth);
-                if (li::ValueRow("fpscap", L.Row(92.0f), ICON_FA_GAUGE, "帧率上限", fpsValue)) {
-                    int k = 0;
-                    for (int i = 0; i < 5; ++i) if (caps[i] == Demo.fpsCap) k = i;
-                    Demo.fpsCap = caps[(k + 1) % 5];
+                static const char* capNames[5] = { "跟随", "30", "60", "90", "120" };
+                char fpsLabel[64];
+                snprintf(fpsLabel, sizeof(fpsLabel), "帧率上限  ·  实测 %.0f", Demo.fpsSmooth);
+                int k = 0;
+                for (int i = 0; i < 5; ++i) if (caps[i] == Demo.fpsCap) k = i;
+                if (li::SegmentedRow("fpscap", L.Row(132.0f), ICON_FA_GAUGE, fpsLabel, capNames, 5, &k)) {
+                    Demo.fpsCap = caps[k];
                     apply_frame_rate_vote();
                 }
             }
             L.Space(12.0f);
-            if (li::Button("exit", L.Row(80.0f), "退出程序", T.red)) {
-                *main_thread_flag = false;
+            // 刷新 = 把上次保存的配置读回来 (没保存的改动作废); 保存 = 写到可执行文件旁边的 LiquidIsland.cfg; 退出.
+            // 点完按钮上的字换成结果, 一秒半后换回来
+            {
+                static int noteFor = -1;
+                static double noteUntil = 0.0;
+                static const char* noteText = "";
+                const double now = ImGui::GetTime();
+                ImRect c[3];
+                L.Grid(3, 80.0f, 12.0f, c, 3);
+                if (li::Button("reload", c[0], (noteFor == 0 && now < noteUntil) ? noteText : "刷新", T.accent)) {
+                    noteText = config_load() ? "已读回" : "没有存档";
+                    noteFor = 0;
+                    noteUntil = now + 1.5;
+                }
+                if (li::Button("save", c[1], (noteFor == 1 && now < noteUntil) ? noteText : "保存", T.green)) {
+                    noteText = config_save() ? "已保存" : "保存失败";
+                    noteFor = 1;
+                    noteUntil = now + 1.5;
+                }
+                if (li::Button("exit", c[2], "退出", T.red)) {
+                    *main_thread_flag = false;
+                }
             }
         }
 

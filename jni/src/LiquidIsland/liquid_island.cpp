@@ -20,6 +20,16 @@ using ytbl::Lerpf;
 // ---------------------------------------------------------------------------
 namespace {
 
+// 分段选择器 (SegmentedRow) 的持久状态: 指示器位置弹簧 (单位 = 第几项), 拖动 / 按压
+struct SegState {
+    ytbl::SpringFloat pos{0.0f, 0.74f, 380.0f, 0.0005f};
+    ytbl::InteractiveHighlight press;
+    bool  held = false;
+    bool  dragging = false;
+    float pressX = 0.0f;
+    float dragFx = 0.0f;   // 拖动时指针对应的连续位置 (松手按它吸附, 不按还在追的指示器)
+};
+
 struct State {
     bool   inited = false;
     float  sw = 0, sh = 0, pt = 1.0f;
@@ -71,6 +81,7 @@ struct State {
     std::map<ImGuiID, ytbl::LiquidToggle> toggles;
     std::map<ImGuiID, ytbl::LiquidSlider> sliders;
     std::map<ImGuiID, ytbl::LiquidButton> buttons;
+    std::map<ImGuiID, SegState> segs;
 };
 
 State& S() {
@@ -509,6 +520,7 @@ bool Init(float screenW, float screenH, ImFont* textFont, ImFont* iconFont) {
     const bool ok = s.cfg.enableGlass ? ytbl::Init() : false;
     // Surface 重建后组件里的 GL 无关, 但 ImGui 上下文换了, ID 也会变: 清掉持久组件
     s.toggles.clear();
+    s.segs.clear();
     s.sliders.clear();
     s.buttons.clear();
     s.islandHeld = false;
@@ -523,6 +535,7 @@ namespace {
 // 重建后 Init() 会重新给文字 / 图标字体, 标签字体和背景图要调用方自己再设一次 (见头文件)
 void DropContextObjects(State& s) {
     s.toggles.clear();
+    s.segs.clear();
     s.sliders.clear();
     s.buttons.clear();
     s.textFont = s.iconFont = s.labelFont = nullptr;
@@ -1273,6 +1286,132 @@ bool SliderRow(const char* id, const ImRect& r, const char* icon, const char* la
                               WithAlpha(ytbl::ToImU32(T.sliderAccentArgb), ca), trackH * 0.5f);
             dl->AddCircleFilled(ImVec2(sliderX + sliderW * prog, ty), Pt(12.0f), WithAlpha(IM_COL32(255, 255, 255, 255), ca));
         }
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+bool SegmentedRow(const char* id, const ImRect& r, const char* icon, const char* label,
+                  const char* const* options, int count, int* value) {
+    State& s = S();
+    const Theme& T = s.theme;
+    ImDrawList* dl = s.dl ? s.dl : ImGui::GetWindowDrawList();
+    const float ca = s.ca;
+    if (ca <= 0.01f || !value || !options || count < 1 || r.GetWidth() < 2.0f || r.GetHeight() < 2.0f) return false;
+    if (count > 8) count = 8;
+    const float maxPos = (float)(count - 1);
+
+    // 标签行 (图标 + 次要色文字), 下面是轨道
+    const float labelH = Pt(38.0f);
+    const float labelCy = r.Min.y + labelH * 0.5f;
+    float lx = r.Min.x + Pt(6.0f);
+    if (icon && icon[0]) {
+        const float isz = labelH * 0.72f;
+        Icon(dl, icon, ImVec2(lx + isz * 0.5f, labelCy), isz, WithAlpha(T.accentSoft, 0.85f * ca));
+        lx += isz + Pt(10.0f);
+    }
+    LabelLeft(dl, labelH * 0.80f, ImVec2(lx, labelCy), WithAlpha(T.textSecondary, ca), label);
+    const ImRect track(ImVec2(r.Min.x, r.Min.y + labelH + Pt(8.0f)), r.Max);
+    const float th = track.GetHeight();
+    if (th < 4.0f) return false;
+    CardGlass(dl, track, th * 0.30f, ca);
+
+    const float inset = ImMax(Pt(6.0f), th * 0.08f);
+    const float segW = (track.GetWidth() - inset * 2.0f) / (float)count;
+    if (segW < 2.0f) return false;
+    auto segCenterX = [&](float p) { return track.Min.x + inset + (p + 0.5f) * segW; };
+
+    ImGui::PushID(id);
+    const ImGuiID key = ImGui::GetID("seg");
+    auto ins = s.segs.try_emplace(key);
+    SegState& g = ins.first->second;
+    if (ins.second) g.pos.SnapTo((float)ImClamp(*value, 0, count - 1));   // 第一次出现直接到位
+
+    bool changed = false, released = false, active = false, justPressed = false;
+    const ImVec2 mp = ImGui::GetIO().MousePos;
+    if (ca > 0.5f) {   // 淡入淡出过半之前只画不收输入
+        ImGui::SetCursorScreenPos(track.Min);
+        released = ImGui::InvisibleButton("##seg", track.GetSize());   // 松手且仍在轨道上
+        active = ImGui::IsItemActive();
+    }
+    if (active) {
+        if (!g.held) { g.held = true; g.dragging = false; g.pressX = mp.x; justPressed = true; }
+        // 离按下点超过 8pt 才算拖 (和开关一样: 手抖几个像素仍算点), 拖动时指示器跟手
+        if (!g.dragging && fabsf(mp.x - g.pressX) > Pt(8.0f)) g.dragging = true;
+        if (g.dragging) {
+            g.dragFx = Clampf((mp.x - track.Min.x - inset) / segW - 0.5f, 0.0f, maxPos);
+            g.pos.AnimateTo(g.dragFx);
+        }
+    } else if (g.held) {
+        g.held = false;
+        int pick = -1;
+        // 拖完按松手时指针的位置吸附到最近一项 (指示器弹簧跟手有一点滞后, 不能按它的位置算)
+        if (g.dragging) pick = (int)floorf(g.dragFx + 0.5f);
+        else if (released) pick = (int)floorf((mp.x - track.Min.x - inset) / segW);       // 点哪项选哪项
+        if (pick >= 0) {
+            pick = ImClamp(pick, 0, count - 1);
+            if (pick != *value) { *value = pick; changed = true; }
+        }
+        g.dragging = false;
+        g.press.Release();
+    }
+    // 没在拖: 指示器跟着当前值走 (外部改了值, 比如快捷键, 也会滑过去)
+    if (!g.dragging) g.pos.AnimateTo((float)ImClamp(*value, 0, count - 1));
+    // 拖动时弹簧调硬、阻尼调大, 指示器紧跟指针 (像滑块); 松手后恢复软弹簧, 吸附时带一点回弹
+    g.pos.stiffness = g.dragging ? 1100.0f : 380.0f;
+    g.pos.dampingRatio = g.dragging ? 0.90f : 0.74f;
+    g.pos.Step(s.dt);
+
+    // 指示器: 滑得快时顺着方向略微拉长 (和 Tab 指示器一个脾气); 位置夹在轨道里, 弹簧过冲也不出界
+    const float stretch = Clampf(fabsf(g.pos.velocity) * 0.012f, 0.0f, 0.16f);
+    const float iw = segW * (1.0f + stretch);
+    const float ihh = (th - inset * 2.0f) * (1.0f - stretch * 0.25f);
+    const float icx = Clampf(segCenterX(g.pos.value), track.Min.x + inset + iw * 0.5f, track.Max.x - inset - iw * 0.5f);
+    const float icy = track.GetCenter().y;
+    const ImRect ind(ImVec2(icx - iw * 0.5f, icy - ihh * 0.5f), ImVec2(icx + iw * 0.5f, icy + ihh * 0.5f));
+    if (active) {
+        if (justPressed) g.press.Press(mp.x - ind.Min.x, mp.y - ind.Min.y);
+        else             g.press.Move(mp.x - ind.Min.x, mp.y - ind.Min.y);
+    }
+    if (g.press.IsAnimating() || g.press.IsHighlightVisible()) g.press.Step(s.dt);
+
+    const float icorner = ind.GetHeight() * 0.32f;
+    if (BigGlass()) {
+        // 比轨道亮一点的中性磨砂玻璃, 边缘高光; 按住时有按压光斑.
+        // 不开 vibrancy: 它把饱和度乘 1.5, 折射到的极光会把指示器染成一块蓝
+        const ImVec4 cf = T.cardFallback;
+        ytbl::GlassParams gp;
+        gp.shape = ytbl::GlassShape(icorner);
+        gp.effects.SetVibrancyEnabled(false);
+        gp.effects.SetBlurRadiusPx(Dp(3.0f));
+        gp.effects.SetLens(Dp(7.0f), Dp(9.0f), false, true);
+        gp.effects.SetChromaticAberration(0.4f);
+        gp.backdropFallback = ImVec4(cf.x + (1.0f - cf.x) * 0.14f, cf.y + (1.0f - cf.y) * 0.14f, cf.z + (1.0f - cf.z) * 0.14f, 0.78f);
+        gp.surfaceColor = ImVec4(1.0f, 1.0f, 1.0f, 0.13f);
+        gp.tintMode = 2.0f;
+        gp.alpha = ca;
+        gp.useBackdrop = SmallGlass();
+        gp.hasHighlight = true;
+        gp.highlight = ytbl::Highlight(0.8f, 0.5f, 0.9f, ytbl::HighlightStyle::Default());
+        const float pp = g.press.GetPressProgress();
+        if (pp > 0.001f) {
+            gp.ihProgress = pp;
+            gp.ihX = Clampf(g.press.GetPointerX(), 0.0f, ind.GetWidth());
+            gp.ihY = Clampf(g.press.GetPointerY(), 0.0f, ind.GetHeight());
+        }
+        ytbl::DrawGlass(ind, gp, dl);
+    } else {
+        FlatRRect(dl, ind, WithAlpha(IM_COL32(255, 255, 255, 30), ca), WithAlpha(IM_COL32(255, 255, 255, 64), ca), icorner, 1.0f);
+    }
+
+    // 选项文字画在指示器上面: 指示器经过时由次要色渐变到强调色 (拖动途中两项各占一部分)
+    const ImVec4 offC = ImGui::ColorConvertU32ToFloat4(T.textSecondary);
+    const ImVec4 onC = ImGui::ColorConvertU32ToFloat4(T.accent);
+    const float fsz = th * 0.36f;
+    for (int i = 0; i < count; ++i) {
+        const float sel = 1.0f - Clamp01(fabsf(g.pos.value - (float)i));
+        const ImU32 col = ImGui::ColorConvertFloat4ToU32(LerpC(offC, onC, sel));
+        TextCentered(dl, fsz, ImVec2(segCenterX((float)i), icy), WithAlpha(col, ca), options[i] ? options[i] : "");
     }
     ImGui::PopID();
     return changed;

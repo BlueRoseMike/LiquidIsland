@@ -1,0 +1,23 @@
+# GitHub 语言统计 (linguist) 用的标记, 不影响编译和检出。
+# 划分照 README "授权" 一节: 带进来的别人的库不计入语言统计。
+
+# 本工程的 .h 都是 C++ 头文件 (linguist 默认会把 .h 判成 C)
+*.h linguist-language=C++
+
+# Dear ImGui 1.92.0 WIP (含 backends、imstb_*、misc/freetype、FreeType 头文件、My_font 字体数据)
+jni/include/ImGui/** linguist-vendored
+jni/src/ImGui/** linguist-vendored
+
+# stb_image v2.28
+jni/include/My_Utils/stb_image.h linguist-vendored
+jni/src/My_Utils/stb_image.cpp linguist-vendored
+
+# ANativeWindowCreator.h (AFan4724 / AndroidSurfaceImgui-Enhanced)
+jni/include/native_surface/** linguist-vendored
+
+# vulkan_wrapper (Google, Apache-2.0)
+jni/include/Android_Graphics/vulkan_wrapper.h linguist-vendored
+jni/src/Android_Graphics/vulkan_wrapper.cpp linguist-vendored
+
+# 内嵌的图片数据 (由图片转出来的字节数组, 不是手写代码)
+jni/include/My_Utils/My_icon/** linguist-generated

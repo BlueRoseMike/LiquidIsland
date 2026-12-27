@@ -21,3 +21,9 @@ jni/src/Android_Graphics/vulkan_wrapper.cpp linguist-vendored
 
 # 内嵌的图片数据 (由图片转出来的字节数组, 不是手写代码)
 jni/include/My_Utils/My_icon/** linguist-generated
+
+# Dear ImGui 1.92.1, 只给 Windows 示例用
+windows/imgui/** linguist-vendored
+
+# README 的预览
+docs/** linguist-documentation

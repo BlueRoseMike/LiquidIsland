@@ -12,3 +12,6 @@ libs/
 *.swp
 Thumbs.db
 .DS_Store
+
+# Windows demo build output
+windows/build/

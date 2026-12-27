@@ -17,6 +17,10 @@
  *
  * 2026/12/24 修订:
  *   - 新增 SegmentedRow (分段选择: 点选 + 拖动, 指示器走弹簧)
+ * 2026/12/26 修订:
+ *   - 同一份代码也跑在 Direct3D 11 上 (Windows, 见 windows/): Init 多一个可选的设备参数
+ *   - 新增 Config::panelBelowIsland (面板落在岛正下方), IslandState 多了 panelTarget / islandBase
+ *   - 兼容 ImGui 1.92 起的动态字体 (图标对中的度量改从 ImFontBaked 取)
  * 2026/12/23 修订:
  *   - ToggleRow 整行可点 (开关两侧的边距不再是死区); 初值为开的开关第一次出现时直接到位
  *   - 开关 / 滑块 / 按钮随内容透明度淡入淡出 (旧版在透明度 0.5 处从平面画法突变成玻璃画法)
@@ -145,6 +149,7 @@ struct Config {
     bool  closeOnTapOutside = false;    // true = 点面板外也收回 (默认只靠点岛切换)
     bool  showCloseButton   = false;    // true = 面板顶栏右上角显示 X
     bool  floatingFromIsland = true;    // 开合动画: true = 从岛里展开 / 收回岛里; false = 原地缩放淡入 (旧版)
+    bool  panelBelowIsland  = false;    // true = 面板落在岛正下方 (不在屏幕中央); 桌面上不挡画面中心
     bool  enableGlass       = true;     // false = 不初始化 GL 玻璃 (Vulkan 后端时设 false). 只在 Init() 时读
     Quality quality         = Quality::High;
     // 形变弹簧 (阻尼比 < 1 会轻微过冲, 就是 "液态" 的弹性)
@@ -166,6 +171,8 @@ struct IslandState {
     float  contentAlpha = 0.0f;   // 面板内容透明度
     int    tab = 0;
     ImRect rect;                  // 面板矩形 (像素; 开合动画途中 = 当前插值到的玻璃体)
+    ImRect panelTarget;           // 面板完全展开时的矩形 (像素), 不随动画变
+    ImRect islandBase;            // 岛的静止矩形 (像素), 不含按下时的缩放
     ImRect island;                // 岛矩形 (像素)
     ImRect content;               // 内容区矩形 (像素)
     float  pt = 1.0f;
@@ -174,12 +181,13 @@ struct IslandState {
 // ---------------------------------------------------------------------------
 // 生命周期
 // ---------------------------------------------------------------------------
-// GL 上下文 + ImGui 上下文 + 字体 就绪后调用. 可重复调用 (Surface 重建后再调一次).
-// 返回 false = 液态玻璃着色器编译失败 / 非 GLES 后端, 套件自动退化为平面绘制.
+// 图形上下文 (GL 上下文 / D3D11 设备) + ImGui 上下文 + 字体 就绪后调用. 可重复调用 (Surface 重建后再调一次).
+// gfxDevice: Direct3D 11 后端传 ID3D11Device*; GLES 后端不用传.
+// 返回 false = 液态玻璃着色器编译失败 / 没有可用的后端, 套件自动退化为平面绘制.
 // Surface 重建 (Shutdown -> 新上下文 -> Init) 之后, 旧上下文里的字体和纹理都没了:
 // 除了 Init, 用过 SetLabelFont / SetBackgroundImage 的话也要重新调一次 (Shutdown 会把它们清掉).
 // 主题、Config、当前 Tab、开合状态不受影响.
-bool  Init(float screenW, float screenH, ImFont* textFont, ImFont* iconFont);
+bool  Init(float screenW, float screenH, ImFont* textFont, ImFont* iconFont, void* gfxDevice = nullptr);
 void  Shutdown();              // GL 上下文销毁 *之前* 调用
 void  ShutdownLostContext();   // GL 上下文已经没了才调 (只重置状态)
 bool  IsGlassAvailable();

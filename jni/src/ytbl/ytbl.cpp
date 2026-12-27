@@ -97,7 +97,7 @@ static GLuint LinkProgram(const char* vs, const char* fs) {
     return p;
 }
 
-bool Init() {
+bool Init(void* /*gfxDevice: GLES 后端用不到*/) {
     if (s_Initialized) return true;
     s_GlassProgram = LinkProgram(kGlassVertexShader, kGlassFragmentShader);
     if (s_GlassProgram == 0) return false;

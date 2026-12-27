@@ -1,6 +1,13 @@
 # 液态灵动岛 UI 开发套件
 
-**液态玻璃 (ytbl) 为底座 + 灵动岛交互**, 跑在 Android native-surface ImGui 悬浮窗上。
+**给 Dear ImGui 用的液态玻璃 (ytbl) + 灵动岛菜单套件**。同一份代码, 两个后端:
+
+- **Android**: OpenGL ES 3, native-surface 悬浮窗 (`jni/`)
+- **Windows**: Direct3D 11 (`windows/`, 带一个能直接编译运行的示例)
+
+![预览](docs/preview.webp)
+
+*上面这段是 Windows 示例的自动演示 (`--tour`) 直接录下来的。*
 
 - 顶部挖孔处一个常驻的胶囊玻璃"岛", 点一下 → 面板从岛里长出来、落到屏幕中央, 再点岛 → 面板缩回岛里 (`Config::floatingFromIsland = false` 换回旧的原地缩放 + 淡入)
 - 面板可挂一张背景水印图 (`SetBackgroundImage`, 演示里是 SCP 基金会 logo, 随主题染色; 演示默认不显示, 启动加 `--logo`)
@@ -14,7 +21,13 @@ LiquidIsland/
 ├── build.bat                     一键编译 (中文路径下 ndk-build 需要走 junction, 脚本已处理)
 ├── LICENSE                       MIT (只管套件自己写的部分, 第三方内容见 "授权")
 ├── libs/arm64-v8a/LiquidIsland   编译产物 (build.bat 生成, 不进仓库)
-└── jni/
+├── docs/preview.webp             上面那段预览
+├── windows/                      Windows: Win32 + Direct3D 11 (见 "Windows" 一节)
+│   ├── main.cpp                  ★ 最小接入示例, 按注释里 [1]..[5] 的标记看
+│   ├── ytbl_dx11.cpp             液态玻璃的 D3D11 后端 (着色器在 ytbl_shaders_hlsl.h)
+│   ├── build.bat                 用 MSVC 编译
+│   └── imgui/                    Dear ImGui 1.92.1, 只给这个示例用
+└── jni/                          Android (套件接口和 liquid_island.cpp 两个平台共用, 也在这里面)
     ├── Android.mk / Application.mk
     ├── include/ytbl/             液态玻璃库 (修订版, 见下)
     ├── src/ytbl/ytbl.cpp
@@ -28,7 +41,7 @@ LiquidIsland/
 
 带着的 ImGui 是 1.92.0 WIP 里动态字体图集**之前**的版本: 字要在启动时一次烘好 (所以才有下面 `--glyphs` 和 "内存" 一节那些事)。
 
-## 编译 / 运行
+## 编译 / 运行 (Android)
 
 ```bat
 build.bat
@@ -56,12 +69,42 @@ su -c "/data/local/tmp/LiquidIsland --preset clear --accent 8AC8FF --quality 0 -
 
 > 直接在中文路径下跑 `ndk-build` 会报 `unable to open output file ... obj/...`, 这是 make 在 Windows 上处理中文路径的问题, `build.bat` 通过 `mklink /J C:\ndk_out\liquid_island_kit` 绕过。
 
+## Windows (Direct3D 11)
+
+`windows/` 是一个能直接跑的示例: Win32 窗口 + D3D11 + Dear ImGui, 岛和面板画在一块会动的背景上。
+
+```bat
+windows\build.bat
+windows\build\LiquidIslandDemo.exe
+```
+
+要装了 "使用 C++ 的桌面开发" 的 Visual Studio。鼠标点岛开合; 启动加 `--tour` 自动演示 (开合 / 换页 / 换主题, 12 秒一轮)。
+
+接到自己的 D3D11 + ImGui 工程里:
+
+1. 把 `jni/src/LiquidIsland/liquid_island.cpp`、`windows/ytbl_dx11.cpp`、`windows/ytbl_shaders_hlsl.h` 加进工程, 包含目录加上 `jni/include`。安卓那份 `jni/src/ytbl/ytbl.cpp` 是 GLES 后端, **不要**一起加。
+2. 包含目录里要能找到你自己工程的 `imgui.h`、`imgui_internal.h`、`imgui_impl_dx11.h`。玻璃在绘制回调里用 `ImGui_ImplDX11_RenderState` 拿设备上下文, 这个结构是 ImGui 1.91.4 加的; 实际测过的只有示例带的 1.92.1。
+3. 用 C++17 编译, 链接 `d3d11` 和 `d3dcompiler`。
+4. 初始化时多传一个设备指针, 其余和下面 "接入" 一节一样:
+
+```cpp
+li::Init(width, height, textFont, iconFont, g_pd3dDevice);   // ID3D11Device*
+```
+
+和安卓版不一样的地方:
+
+- 玻璃折射的是**同一帧里先画进渲染目标的内容**: 先画你自己的画面, 再 `ImGui_ImplDX11_RenderDrawData`。
+- 尺寸按 "手机稿" 算 (1pt = 窗口短边 / `designShortSide`)。盖在大屏幕上嫌大就把 `designShortSide` 调大, 比如 2528 时 1080p 下岛约 111×42。
+- `Config::panelBelowIsland = true` 让面板贴在岛下面, 不占画面中央。
+- ImGui 1.92 起字形按需烘焙, 直接加载系统里的微软雅黑就行, 没有安卓版 `--glyphs` 和 "内存" 一节里那些事。
+- 着色器在 `li::Init` 时用 `D3DCompile` 现编。编译失败时 `Init` 返回 false, 套件退化成平面绘制。
+
 ## 接入 (5 行)
 
 ```cpp
 #include "LiquidIsland/liquid_island.h"
 
-// 1. GL + ImGui + 字体就绪后 (Surface 重建后再调一次)
+// 1. GL + ImGui + 字体就绪后 (Surface 重建后再调一次). Windows / D3D11: 末尾多传一个 ID3D11Device*
 li::Init(screenW, screenH, zh_font, icon_font);
 
 // 2. 每帧
@@ -98,8 +141,8 @@ Tab 竖着排在面板左边, 放不下的不画也点不到: 默认尺寸下最
 
 | 函数 | 说明 |
 |---|---|
-| `Init(w, h, textFont, iconFont)` | 初始化; 返回 false = 无 GLES / 着色器失败, 自动平面回退 |
-| `Shutdown()` / `ShutdownLostContext()` | 前者要在 GL 上下文销毁前; 后者用于上下文已经没了的情况 |
+| `Init(w, h, textFont, iconFont, gfxDevice = nullptr)` | 初始化; D3D11 后端要传 `ID3D11Device*`, GLES 后端不用传; 返回 false = 没有可用的后端 / 着色器失败, 自动平面回退 |
+| `Shutdown()` / `ShutdownLostContext()` | 前者要在 GL 上下文 / D3D 设备销毁前; 后者用于上下文已经没了的情况 |
 | `SetScreen(w, h)` | 旋转 / 分辨率变化 |
 | `NewFrame()` | 每帧, `ImGui::NewFrame()` 之前 |
 | `BeginIsland(id, tabs, n)` / `EndIsland()` | 岛 + 面板 + Tab 栏; 返回 true 才画内容 |
@@ -146,7 +189,7 @@ li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 - **玻璃**: 岛 / 面板 / 卡片 各自的 `*Fallback` (捕获区透明处的底色, 悬浮窗必须有) `*Surface` (表面着色) `*BlurDp` `*LensHeightDp` `*LensAmountDp` `*Dispersion`
 - **尺寸** (`Config`, 单位 pt): `collapsedWidthPt/HeightPt` 岛 260×99, `notchCenterYRatio` 挖孔中心, `expandedWidthPt/HeightPt` 面板 1400×1000, `expandedCornerPt` 36, `tabBarWidthRatio`
 - **弹簧**: `openDamping/openStiffness` (0.80 / 230, 阻尼 < 1 会轻微过冲), `tabDamping/tabStiffness` (0.78 / 360)
-- **行为**: `closeOnTapOutside`, `showCloseButton`, `floatingFromIsland`, `quality`, `enableGlass` (只在 `Init()` 时读, 之后改不生效)
+- **行为**: `closeOnTapOutside`, `showCloseButton`, `floatingFromIsland`, `panelBelowIsland` (面板贴在岛下面, 不居中), `quality`, `enableGlass` (只在 `Init()` 时读, 之后改不生效)
 
 ### 质量档位 (性能)
 
@@ -170,11 +213,12 @@ li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 
 ## 授权
 
-根目录的 `LICENSE` (MIT) **只管本套件自己写的部分**: `ytbl` 液态玻璃库 (`jni/include/ytbl`、`jni/src/ytbl`)、灵动岛套件 (`jni/include/LiquidIsland`、`jni/src/LiquidIsland`, `namespace li`)、`TouchPointer.h`、演示页、`build.bat`, 以及对下面各部分做的修改。仓库里带着的别人的库、框架、字体和图片各自按原来的许可, 不在 MIT 的范围里:
+根目录的 `LICENSE` (MIT) **只管本套件自己写的部分**: `ytbl` 液态玻璃库 (`jni/include/ytbl`、`jni/src/ytbl`、`windows/ytbl_dx11.cpp`、`windows/ytbl_shaders_hlsl.h`)、灵动岛套件 (`jni/include/LiquidIsland`、`jni/src/LiquidIsland`, `namespace li`)、`TouchPointer.h`、演示页、Windows 示例 (`windows/main.cpp`, 其中创建设备和交换链的部分照的是 Dear ImGui 的 `example_win32_directx11`)、`build.bat`, 以及对下面各部分做的修改。仓库里带着的别人的库、框架、字体和图片各自按原来的许可, 不在 MIT 的范围里:
 
 | 内容 | 位置 | 许可 |
 |---|---|---|
 | Dear ImGui 1.92.0 WIP (含 backends、`imstb_*`、`misc/freetype`) | `jni/include/ImGui`、`jni/src/ImGui` | MIT |
+| Dear ImGui 1.92.1 (核心 + Win32 / DX11 后端), 只给 Windows 示例用 | `windows/imgui` | MIT, 全文在 `windows/imgui/LICENSE.txt` |
 | FreeType 2.13.3 (头文件 + 预编译的 `libfreetype.a`) | `jni/*/ImGui/misc/git_freetype` | FTL / GPLv2 双许可 |
 | stb_image v2.28 | `jni/*/My_Utils/stb_image.*` | public domain / MIT |
 | `ANativeWindowCreator.h` | `jni/include/native_surface` | MIT, Copyright (c) 2023 AFan4724 (AndroidSurfaceImgui-Enhanced), 声明在文件头 |
@@ -183,7 +227,7 @@ li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 | Font Awesome Free 6.5.1 (三套图标字体、`gui_icon.h`、`svgs.zip`) | `jni/include/ImGui/My_font` | 字体 SIL OFL 1.1, 图标 CC BY 4.0, 代码 MIT |
 | SCP 基金会 logo (面板水印, 默认不显示, `--logo` 才开) | `jni/include/My_Utils/My_icon/scp_logo_png.h` | 出自 SCP Wiki, CC BY-SA 3.0; 这里改成了白色笔画 + 透明通道, 这个文件仍按 CC BY-SA 3.0 |
 
-除了文件头里自带声明的, 上面各项的许可证全文还没有随仓库附带。
+除了文件头里自带声明的和 `windows/imgui/LICENSE.txt`, 上面各项的许可证全文还没有随仓库附带。
 
 ## ytbl 液态玻璃库的修订记录
 
@@ -272,6 +316,16 @@ li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 | 设置页底部三个按钮 | 刷新 / 保存 / 退出。保存 = 把主题预设、玻璃质量、帧率上限和各功能开关写到可执行文件旁边的 `LiquidIsland.cfg` ("名字=数值" 一行一项的文本); 刷新 = 把上次保存的读回来 (没保存的改动作废); 启动时也会读一次, 命令行参数写了的以命令行为准。"防止录屏" 不在配置里 (它一变就要重建 Surface) |
 | 主页 "内存" 卡片 | 从本进程占用改成手机整机的 "已占用 / 总量" (GB, 读 `/proc/meminfo`, 已占用 = `MemTotal - MemAvailable`); 本进程的占用挪到卡片下面那行小字 |
 
+## 2026-12-26 修订 (Windows / Direct3D 11)
+
+| 改了什么 | 说明 |
+|---|---|
+| 新增 D3D11 后端 | `windows/ytbl_dx11.cpp` + `ytbl_shaders_hlsl.h`。从 GLES3 版移植: `glCopyTexSubImage2D` 换成从当前渲染目标 `CopySubresourceRegion`, GLSL 换成 HLSL, `glUniform*` 换成一个动态常量缓冲; 组件、动画、任务池的逻辑和 GLES 版相同 |
+| `liquid_island.cpp` 两个平台共用 | `li::Init` 和 `ytbl::Init` 末尾多一个可选的设备指针 (D3D11 传 `ID3D11Device*`); 安卓上原来的调用不用改 |
+| 兼容 ImGui 1.92 的动态字体 | 图标对中用的字形度量, 1.92 起从按字号烘焙的 `ImFontBaked` 取 (按 `IMGUI_HAS_TEXTURES` 区分新旧) |
+| 新增 `Config::panelBelowIsland` | 面板贴在岛下面, 不落到画面中央; `IslandState` 多了 `panelTarget` (面板完全展开时的矩形) 和 `islandBase` (岛的静止矩形) |
+| Windows 示例 | `windows/main.cpp`: 三页 (主页 / 组件 / 设置), `--tour` 自动演示, `--dump-frames N` 不开窗口把画面写到标准输出 (README 的预览就是这样录的) |
+
 ## 帧率
 
 悬浮窗每帧 `eglSwapBuffers` 都跟屏幕的垂直同步走, 所以帧率 = 屏幕**当前**的刷新率, 高不过屏幕。屏幕跑在哪一档由系统决定: 比如厂商的游戏模式把某个游戏锁在 60Hz, 那么悬浮窗盖在上面时也是 60。
@@ -326,8 +380,12 @@ li::GetTheme().aurora1 = IM_COL32(...);     // 或者直接改任何一项
 
 "整体复查" 那一轮: 桌面测试台跑了全部交互用例, 逐页截图看了八个预设、三档质量、横竖屏; 真机上量了帧率 / 内存 / CPU, 截图确认新版式渲染正常, 录屏里仍然带着悬浮窗 (镜像轮询挪到线程之后没坏)。
 
+Windows / D3D11 那一轮 (2026-12-26): 示例用 Visual Studio 的 MSVC (x64, `/std:c++17`) 编译通过; 不开窗口跑了一轮自动演示 (720 帧, 1280×800, 一台 Intel Arc + NVIDIA 双显卡的笔记本, 用的是系统默认的显卡适配器), 抽帧看过收起的岛、三页内容、冰川 / 紫 / 白透明玻璃 / 橙四个主题, 玻璃折射和开合动画正常。改完共用代码后安卓版用 NDK 重新编译通过, 没有重新上真机。
+
 ## 还没验证的
 
+- Windows 示例只跑过自动演示: 鼠标点按 / 拖动、拖窗口改尺寸、高缩放比的显示器, 都还没上手试
+- D3D11 后端只在 ImGui 1.92.1 上编译运行过, 更早的 ImGui 没试; 也只在一台机器上跑过
 - "整体复查" 那一轮里触摸层的改动 (指针不被菜单外的手指抢走、长按开关、滑块按下判定) 只在桌面测试台上验证过: 这个程序独占触摸屏, 手指没法用脚本注入, 要上手试
 - 新的版式、换页过渡、开合时的绘制顺序这些观感上的改动, 作者还没在手机上看过
 - 屏幕旋转、切 "防止录屏" 触发的 Surface 重建, 这一轮没有在真机上重测

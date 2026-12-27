@@ -30,9 +30,13 @@ namespace ytbl {
 // ---------------------------------------------------------------------------
 // 生命周期 / 全局设置
 // ---------------------------------------------------------------------------
-bool Init();                 // GL 上下文 current 后调用; 可重复调用. false = 着色器编译失败
-void Shutdown();             // GL 上下文销毁前调用
-void ShutdownLostContext();  // GL 上下文已经没了(Surface 重建)时用这个: 只重置状态不调 GL
+// 两个后端共用这一份头文件:
+//   GLES3       (jni/src/ytbl/ytbl.cpp):   GL 上下文 current 后调用, 参数不用传
+//   Direct3D 11 (windows/ytbl_dx11.cpp):   传 ID3D11Device*
+// 可重复调用. false = 着色器编译 / 资源创建失败
+bool Init(void* gfxDevice = nullptr);
+void Shutdown();             // GL 上下文 / D3D 设备销毁前调用
+void ShutdownLostContext();  // 上下文 / 设备已经没了 (Surface 重建) 时用这个: 只重置状态, 不碰图形对象
 bool IsInitialized();
 
 void ResetGlassJobs();       // 每帧 ImGui::NewFrame() 之前调用一次

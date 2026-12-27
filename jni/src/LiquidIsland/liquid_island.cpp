@@ -2,6 +2,9 @@
  * 液态灵动岛 UI 开发套件  (LiquidIsland)  实现
  * 2026/9/22
  */
+#ifdef _MSC_VER
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "LiquidIsland/liquid_island.h"
 
 #include <map>
@@ -268,9 +271,17 @@ void Icon(ImDrawList* dl, const char* icon, const ImVec2& c, float sizePx, ImU32
     // 按行高居中画出来, 所有图标都偏上约一成 (Tab 图标在指示器里上窄下宽, 行图标比标签高一截).
     // 用实心圆 U+F111 (占满图标的字框) 量出这个偏差再补回去; 量的是字体本身, 换文字字体也不用改.
     float bias = 0.0f;   // 占字号的比例, 正 = 往下
+#ifdef IMGUI_HAS_TEXTURES
+    // ImGui 1.92 起的动态字体: 字形度量在按字号烘焙的 ImFontBaked 里, 偏差按该字号归一化
+    if (ImFontBaked* fb = f->GetFontBaked(sizePx))
+        if (fb->Size > 0.0f)
+            if (const ImFontGlyph* g = fb->FindGlyphNoFallback((ImWchar)0xF111))
+                bias = 0.5f - (g->Y0 + g->Y1) * 0.5f / fb->Size;
+#else
     if (f->FontSize > 0.0f)
         if (const ImFontGlyph* g = f->FindGlyphNoFallback((ImWchar)0xF111))
             bias = 0.5f - (g->Y0 + g->Y1) * 0.5f / f->FontSize;
+#endif
     dl->AddText(f, sizePx, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f + bias * sizePx), col, icon);
 }
 
@@ -497,9 +508,9 @@ void SetScreen(float screenW, float screenH) {
     if (s.mh > screenH - margin * 2.0f) s.mh = screenH - margin * 2.0f;
     if (s.mw < s.iw) s.mw = s.iw;
     if (s.mh < s.ih) s.mh = s.ih;
-    float panelTop = (screenH - s.mh) * 0.5f;
-    // 面板太高、顶到岛的时候往下让, 不和岛重叠
     const float islandBottom = s.icy + s.ih * 0.5f;
+    float panelTop = c.panelBelowIsland ? islandBottom + margin : (screenH - s.mh) * 0.5f;
+    // 面板太高、顶到岛的时候往下让, 不和岛重叠
     if (panelTop < islandBottom + margin) {
         panelTop = islandBottom + margin;
         if (panelTop + s.mh > screenH - margin) s.mh = screenH - margin - panelTop;
@@ -510,14 +521,14 @@ void SetScreen(float screenW, float screenH) {
     s.st.pt = s.pt;
 }
 
-bool Init(float screenW, float screenH, ImFont* textFont, ImFont* iconFont) {
+bool Init(float screenW, float screenH, ImFont* textFont, ImFont* iconFont, void* gfxDevice) {
     State& s = S();
     SetFonts(textFont, iconFont);
     SetScreen(screenW, screenH);
     ytbl::SetLightTheme(false);
     ytbl::SetBackdropEnabled(s.cfg.quality != Quality::Low);
-    // Vulkan 后端没有 GL 上下文, 不能碰 GL: 直接走平面回退
-    const bool ok = s.cfg.enableGlass ? ytbl::Init() : false;
+    // 关了玻璃 (比如 Vulkan 后端没有 GL 上下文, 不能碰 GL): 直接走平面回退
+    const bool ok = s.cfg.enableGlass ? ytbl::Init(gfxDevice) : false;
     // Surface 重建后组件里的 GL 无关, 但 ImGui 上下文换了, ID 也会变: 清掉持久组件
     s.toggles.clear();
     s.segs.clear();
@@ -981,6 +992,8 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
     s.st.contentAlpha = s.ca;
     s.st.tab = s.tab;
     s.st.rect = rect;
+    s.st.panelTarget = ImRect(ImVec2(s.mx, s.my), ImVec2(s.mx + s.mw, s.my + s.mh));
+    s.st.islandBase = ImRect(cMin, cMax);
     s.st.island = islandRect;
     s.st.content = content;
     s.st.pt = s.pt;

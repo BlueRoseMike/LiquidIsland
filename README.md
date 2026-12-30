@@ -22,6 +22,7 @@ LiquidIsland/
 ├── LICENSE                       MIT (只管套件自己写的部分, 第三方内容见 "授权")
 ├── libs/arm64-v8a/LiquidIsland   编译产物 (build.bat 生成, 不进仓库)
 ├── docs/preview.webp             上面那段预览
+├── .claude/skills/liquid-island/ 给 Claude Code 用的接入 skill (见 "让 AI 帮你接入")
 ├── windows/                      Windows: Win32 + Direct3D 11 (见 "Windows" 一节)
 │   ├── main.cpp                  ★ 最小接入示例, 按注释里 [1]..[5] 的标记看
 │   ├── ytbl_dx11.cpp             液态玻璃的 D3D11 后端 (着色器在 ytbl_shaders_hlsl.h)
@@ -136,6 +137,15 @@ li::Shutdown();
 Tab 竖着排在面板左边, 放不下的不画也点不到: 默认尺寸下最多 6 个 (要更多就调高 `expandedHeightPt` 或调小 `tabBarWidthRatio`)。内容区的 `Layout` 不裁剪也不滚动, 一页放不下要自己分页 (`L.Remaining()`)。Surface 重建后除了 `Init`, 用过 `SetLabelFont` / `SetBackgroundImage` 的话也要重新调一次。
 
 完整例子见 `jni/src/Android_draw/draw_Gui.cpp` 和 `jni/src/main.cpp`。
+
+## 让 AI 帮你接入
+
+仓库里带了一个 [Claude Code](https://claude.com/claude-code) 的 skill: `.claude/skills/liquid-island/SKILL.md`。里面是接入要做的事: 两个后端各加哪些文件、字体怎么合并图标、初始化和每帧的调用顺序、页面怎么排、出了问题先看哪里。
+
+- 在这个仓库里用 Claude Code: 直接生效, 说 "照 Windows 示例加一页设置" 之类的就行。
+- 接到你自己的工程里: 把 `.claude/skills/liquid-island` 整个文件夹拷到你工程的 `.claude/skills/` 下面 (或者拷到 `~/.claude/skills/` 对所有工程生效), 再把本仓库放到它读得到的地方, 然后说 "把 LiquidIsland 接进来"。
+
+别的 AI 编程工具不认这个目录, 但那份 `SKILL.md` 就是一篇普通的 Markdown, 直接让它读也行。
 
 ## 接口速查 (`li::`)
 

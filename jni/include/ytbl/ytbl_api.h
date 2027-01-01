@@ -66,6 +66,8 @@ inline const char* dialogMessage =
     "这是一个液态玻璃模态弹窗:\n遮罩 + 玻璃卡片 + 缩放弹簧入场/退场。\n"
     "点遮罩或\"取消\"关闭, 点\"确定\"返回 2。";
 inline int   dialogResult        = 0;
+inline const char* dialogButtonText = "打开弹窗";                      // DrawAll() 里打开弹窗的那个按钮
+inline const char* panelCaption     = "玻璃面板折射身后的条纹内容";    // DrawAll() 里写在条纹上的一行说明
 
 inline ImVec4 Argb4(int c) { return ytbl::ArgbToVec4(c); }
 
@@ -191,7 +193,7 @@ inline void DrawAll() {
                               ImVec2(pos.x + sw * (i + 1), pos.y + h), stripes[i]);
         }
         dl->AddText(ImVec2(pos.x + ytbl::Dp(12.0f), pos.y + ytbl::Dp(10.0f)),
-                    IM_COL32(255, 255, 255, 255), "玻璃面板折射身后的条纹内容");
+                    IM_COL32(255, 255, 255, 255), panelCaption);
         DrawPanel(pos, ImVec2(pos.x + w, pos.y + h));
         ImGui::Dummy(ImVec2(w, h));
     }
@@ -203,7 +205,7 @@ inline void DrawAll() {
         DrawButton();
         // 也用玻璃按钮 (原来是 ImGui 自带的原生按钮, 和旁边的玻璃组件放在一起很突兀)
         static ytbl::LiquidButton dialogBtn;
-        dialogBtn.label            = "打开弹窗";
+        dialogBtn.label            = dialogButtonText;
         dialogBtn.textSizeSp       = buttonTextSp;
         dialogBtn.contentColor     = buttonTextColor;
         dialogBtn.autoContentColor = false;

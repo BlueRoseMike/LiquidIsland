@@ -128,7 +128,13 @@ enum class Preset { Purple = 0, Blue, Green, Red, Orange, Mono, Clear, Glacier, 
 void ApplyPreset(Preset p);                 // 作用于 GetTheme()
 void ApplyAccent(ImU32 accent);             // 用任意一个主色自动推导整套 (深/浅/极光/开关)
 Preset GetPreset();                         // 最近一次 ApplyPreset 的预设 (没调过 = 默认的 Glacier)
-const char* PresetName(Preset p);           // 中文名 ("冰川" / "紫" ...), 给 UI 用
+const char* PresetName(Preset p);           // 预设的名字, 给 UI 用: 中文 ("冰川" / "紫" ...) 或英文 ("Glacier" / "Purple" ...), 跟着 SetLanguage
+
+// 套件自带文字的语言: 岛上的 "菜单" / "关闭" (Menu / Close)、默认标题 "液态灵动岛" (Liquid Island)、
+// PresetName() 返回的预设名. 默认中文, 随时可以切. 自己用 SetTitle / SetCollapsedLabel 设过的文字不受影响
+enum class Lang { Chinese = 0, English };
+void SetLanguage(Lang lang);
+Lang GetLanguage();
 
 // ---------------------------------------------------------------------------
 // 尺寸 / 行为配置.  "pt" = 设计单位, 1pt = 屏幕短边 / designShortSide 像素
@@ -215,8 +221,8 @@ void SetOpen(bool open);
 void Toggle();
 void SetTab(int index);
 // 下面两个只保存指针, 不拷贝字符串: 传字符串常量, 或者保证它活得比套件久
-void SetCollapsedLabel(const char* label, const char* openLabel = "关闭");   // 岛中间的文字: 面板收起时 / 展开时
-void SetTitle(const char* title);            // 展开后标题 (默认 "液态灵动岛")
+void SetCollapsedLabel(const char* label, const char* openLabel = nullptr);   // 岛中间的文字: 面板收起时 / 展开时 (openLabel 不传 = 套件自带的 "关闭" / "Close")
+void SetTitle(const char* title);            // 展开后标题 (不调 = 套件自带的 "液态灵动岛" / "Liquid Island")
 void SetStatusDot(ImU32 color);              // 左侧呼吸点颜色
 // 岛上左右两个计数 (例: 左 己方剩余 绿, 右 敌方剩余 红). ally < 0 = 关闭, 恢复 呼吸点 + 菜单图标
 void SetIslandCounters(int ally, int enemy,

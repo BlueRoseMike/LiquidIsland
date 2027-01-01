@@ -48,7 +48,8 @@ extern bool permeate_record_ini;
 //   --quality 0|1|2   玻璃质量 高|中|低
 //   --tab N           初始 Tab
 //   --logo            面板显示 SCP 水印 (默认不显示)
-//   --fps N           帧率上限 0|30|60|90|120 (0 = 跟随屏幕; 不写 = 用保存过的配置, 没保存过就是跟随屏幕)
+//   --lang zh|en      界面语言. 不写 = 跟手机系统: 系统语言是中文 (或者读不到) 就中文, 否则英文
+//   --fps N          帧率上限 0|30|60|90|120 (0 = 跟随屏幕; 不写 = 用保存过的配置, 没保存过就是跟随屏幕)
 //   --glyphs <mode>   full|std|common  字体烘焙的汉字范围: 全部 2 万多字 | 通用规范 7832 字 (默认) | 2500 常用字
 //   --font <which>    embedded|system|both  用哪种字体:
 //                       embedded  只用内嵌的 OPPO Sans 粗体 (默认; 每台手机上长得一样)
@@ -65,6 +66,7 @@ struct LaunchOptions {
     unsigned int accent = 0;   // 0xRRGGBB
     int  quality = -1;
     int  tab = -1;
+    int  lang = -1;            // 界面语言: -1 = 跟手机系统, 0 中文, 1 英文
 };
 extern LaunchOptions g_launch;
 extern void parse_launch_args(int argc, char* argv[]);

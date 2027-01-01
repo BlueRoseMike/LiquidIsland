@@ -65,9 +65,10 @@ struct State {
     int  tabCount = 0;        // 上一次 BeginIsland 的 Tab 数 (0 = 还没画过)
     ImTextureID bgTex = 0;    // 面板背景图
     int bgTexW = 0, bgTexH = 0;
-    const char* collapsedLabel = "菜单";
-    const char* openLabel = "关闭";
-    const char* title = "液态灵动岛";
+    Lang lang = Lang::Chinese;             // 套件自带文字的语言 (SetLanguage)
+    const char* collapsedLabel = nullptr;  // 这三项: nullptr = 用套件自带的, 跟着 lang 走 (BeginIsland 里画的时候决定)
+    const char* openLabel = nullptr;
+    const char* title = nullptr;
     ImU32 dotColor = IM_COL32(139, 92, 246, 255);
     int   allyCount = -1, enemyCount = 0;     // 岛上计数 (allyCount < 0 = 不显示)
     ImU32 allyColor = IM_COL32(52, 199, 89, 255), enemyColor = IM_COL32(255, 69, 58, 255);
@@ -324,7 +325,23 @@ void SetAccentFamily(Theme& T, ImU32 accent, ImU32 deep, ImU32 soft, ImU32 a0, I
 
 } // namespace
 
+void SetLanguage(Lang lang) { S().lang = lang; }
+Lang GetLanguage() { return S().lang; }
+
 const char* PresetName(Preset p) {
+    if (S().lang == Lang::English) {
+        switch (p) {
+            case Preset::Purple:  return "Purple";
+            case Preset::Blue:    return "Blue";
+            case Preset::Green:   return "Green";
+            case Preset::Red:     return "Red";
+            case Preset::Orange:  return "Orange";
+            case Preset::Mono:    return "Mono";
+            case Preset::Clear:   return "Clear";
+            case Preset::Glacier: return "Glacier";
+            default:              return "";
+        }
+    }
     switch (p) {
         case Preset::Purple:  return "紫";
         case Preset::Blue:    return "蓝";
@@ -585,7 +602,7 @@ void SetTab(int index) {
 }
 void SetCollapsedLabel(const char* label, const char* openLabel) {
     S().collapsedLabel = label ? label : "";
-    S().openLabel = openLabel ? openLabel : "";
+    S().openLabel = openLabel;   // nullptr = 套件自带的 "关闭" / "Close"
 }
 void SetBackgroundImage(ImTextureID tex, int widthPx, int heightPx) {
     State& s = S();
@@ -703,6 +720,7 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
     State& s = S();
     const Theme& T = s.theme;
     const Config& C = s.cfg;
+    const bool en = s.lang == Lang::English;   // 套件自带的文字用哪种语言
     IM_ASSERT(!s.inIsland && "BeginIsland/EndIsland 不匹配");
     s.inIsland = true;
     // 每帧按当前 Config 重算一次几何 (只是几十次浮点运算): 运行时改 GetConfig() 里的尺寸立刻生效
@@ -839,7 +857,8 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
                  WithAlpha(showClose ? IM_COL32(255, 110, 110, 255) : T.accentSoft, 0.85f));
             TextCentered(dl, s.ih * 0.28f, ImVec2(cx, cy),
                          WithAlpha(T.textPrimary, 0.63f + 0.24f * s.pulse),
-                         showClose ? s.openLabel : s.collapsedLabel);
+                         showClose ? (s.openLabel ? s.openLabel : (en ? "Close" : "关闭"))
+                                   : (s.collapsedLabel ? s.collapsedLabel : (en ? "Menu" : "菜单")));
         }
     }
 
@@ -861,7 +880,7 @@ bool BeginIsland(const char* id, const TabDesc* tabs, int tabCount) {
         dl->AddCircleFilled(dotC, dr, WithAlpha(s.dotColor, 0.85f * ca));
         dl->AddCircle(dotC, pulseR, WithAlpha(s.dotColor, 0.22f * (1.0f - s.pulse) * ca), 24, 1.0f);
         Text(dl, headerH * 0.34f, ImVec2(dotC.x + dr * 2.6f, hy - headerH * 0.34f * 0.55f),
-             WithAlpha(T.textPrimary, ca), s.title);
+             WithAlpha(T.textPrimary, ca), s.title ? s.title : (en ? "Liquid Island" : "液态灵动岛"));
         // 顶部装饰线
         dl->AddRectFilled(ImVec2(rect.Min.x + corner, rect.Min.y),
                           ImVec2(rect.Max.x - corner, rect.Min.y + 2.0f * s.pt),

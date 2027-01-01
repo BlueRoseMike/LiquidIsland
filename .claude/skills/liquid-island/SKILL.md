@@ -1,64 +1,67 @@
 ---
 name: liquid-island
-description: 把 LiquidIsland (液态玻璃 + 灵动岛菜单, namespace li / ytbl) 接进一个 Dear ImGui 工程, 或者用它写菜单页面。用户说 "接入液态灵动岛" "加一个灵动岛菜单" "用 li:: 写一页设置" "玻璃不显示 / 面板是平的" 时用。Integrate the LiquidIsland liquid-glass Dynamic Island menu kit into a Dear ImGui app (Android OpenGL ES 3 or Windows Direct3D 11), build menu pages with li:: widgets, or debug why the glass falls back to flat drawing.
+description: Integrate LiquidIsland (the liquid-glass Dynamic Island menu kit, namespace li / ytbl) into a Dear ImGui app on Android OpenGL ES 3 or Windows Direct3D 11, build menu pages with li:: widgets, or debug why the glass is missing or falls back to flat drawing. Use when the user says "integrate LiquidIsland", "add a Dynamic Island menu", "write a settings page with li::", "the glass doesn't show / the panel is flat". 把 LiquidIsland (液态玻璃 + 灵动岛菜单) 接进一个 Dear ImGui 工程, 或者用它写菜单页面。用户说 "接入液态灵动岛" "加一个灵动岛菜单" "用 li:: 写一页设置" "玻璃不显示 / 面板是平的" 时用。
 ---
 
-# 接入 LiquidIsland
+# Integrating LiquidIsland
 
-LiquidIsland 是画在 Dear ImGui 上的一套菜单: 屏幕顶部一个常驻的玻璃"岛", 点一下面板从岛里展开。
-接口只有一个头文件 `jni/include/LiquidIsland/liquid_island.h` (namespace `li`), 动手之前先把它读一遍,
-那里的注释是最准的; 这份文档只讲顺序和容易错的地方。
+中文版: [SKILL.zh-CN.md](SKILL.zh-CN.md). Same content, kept for human readers; there is no need to read both. Answer the user in the language they write in.
 
-两份可以照抄的完整例子:
+LiquidIsland is a menu drawn on top of Dear ImGui: a glass "island" that stays at the top of the screen, and a panel that grows out of it when tapped.
+The whole API is one header, `jni/include/LiquidIsland/liquid_island.h` (namespace `li`). Read it before you start;
+its comments (in Chinese) are the most accurate source. This document only covers the order of things and the easy mistakes.
 
-- Windows / Direct3D 11: `windows/main.cpp`, 按注释里的 `[1]` .. `[5]` 找
-- Android / OpenGL ES 3: `jni/src/Android_draw/draw_Gui.cpp` (界面) 和 `jni/src/main.cpp` (主循环)
+Two complete examples to copy from:
 
-## 第一步: 认清后端, 加对文件
+- Windows / Direct3D 11: `windows/main.cpp`, follow the `[1]` .. `[5]` marks in the comments
+- Android / OpenGL ES 3: `jni/src/Android_draw/draw_Gui.cpp` (the UI) and `jni/src/main.cpp` (the main loop)
 
-| 用户的工程 | 要编译进去的 | 不要加的 |
+## Step 1: identify the backend and add the right files
+
+| The user's project | Compile in | Do not add |
 |---|---|---|
 | OpenGL ES 3 (Android) | `jni/src/LiquidIsland/liquid_island.cpp` + `jni/src/ytbl/ytbl.cpp` | `windows/ytbl_dx11.cpp` |
-| Direct3D 11 (Windows) | `jni/src/LiquidIsland/liquid_island.cpp` + `windows/ytbl_dx11.cpp` (它要 `windows/ytbl_shaders_hlsl.h`) | `jni/src/ytbl/ytbl.cpp` |
-| 别的 (Vulkan / D3D12 / 桌面 OpenGL ...) | 没有玻璃后端。只能 `li::GetConfig().enableGlass = false` 走平面绘制, 而且仍要编一份 ytbl 才能链接 | — |
+| Direct3D 11 (Windows) | `jni/src/LiquidIsland/liquid_island.cpp` + `windows/ytbl_dx11.cpp` (it needs `windows/ytbl_shaders_hlsl.h`) | `jni/src/ytbl/ytbl.cpp` |
+| Anything else (Vulkan / D3D12 / desktop OpenGL ...) | There is no glass backend. The only option is flat drawing with `li::GetConfig().enableGlass = false`, and one ytbl source still has to be compiled for it to link | — |
 
-两份 ytbl 实现的是同一个头文件, **同时加进去会重复定义**。别的后端先跟用户说清楚"只有平面效果", 别自己去写新后端。
+The two ytbl sources implement the same header, so **adding both gives duplicate definitions**. For any other backend, tell the user up front that they only get the flat look; do not write a new backend on your own.
 
-- 包含目录: `jni/include` (套件用 `"LiquidIsland/liquid_island.h"`、`"ytbl/ytbl.h"` 这样的相对路径), 再加用户工程自己的 ImGui 目录 (要能找到 `<imgui.h>`、`<imgui_internal.h>`; D3D11 还要 `<imgui_impl_dx11.h>`)。
-- C++17。Android 链接 `-lGLESv3 -llog`; Windows 链接 `d3d11.lib d3dcompiler.lib`。
-- ImGui 版本: D3D11 后端用到 `ImGui_ImplDX11_RenderState`, 要 1.91.4 以上, 实际跑过的是 1.92.1。Android 这边跑过的是仓库带的 1.92.0 WIP (动态字体之前的版本)。别的版本没试过, 编不过先看是不是这里。
-- 用用户工程自己的 ImGui, 不要把 `windows/imgui` 或 `jni/include/ImGui` 再拷一份进去。
+- Include directories: `jni/include` (the kit includes `"LiquidIsland/liquid_island.h"`, `"ytbl/ytbl.h"` by relative path), plus the ImGui directory of the user's own project (`<imgui.h>` and `<imgui_internal.h>` must resolve; D3D11 also needs `<imgui_impl_dx11.h>`).
+- C++17. Android links `-lGLESv3 -llog`; Windows links `d3d11.lib d3dcompiler.lib`.
+- ImGui version: the D3D11 backend uses `ImGui_ImplDX11_RenderState`, which needs 1.91.4 or later; what has actually been run is 1.92.1. On Android what has been run is the bundled 1.92.0 WIP (a snapshot from before dynamic fonts). Other versions are untested; if it does not compile, look here first.
+- Use the ImGui of the user's own project. Do not copy `windows/imgui` or `jni/include/ImGui` into it.
 
-## 第二步: 字体
+## Step 2: fonts
 
-`li::Init` 要两个 `ImFont*`: 文字字体和图标字体。Tab 和行上的图标是 FontAwesome 的 `ICON_FA_xxx`
-(宏在 `jni/include/ImGui/My_font/gui_icon.h`, 字体数据在同目录的 `fontawesome-solid.h`)。
+`li::Init` takes two `ImFont*`: a text font and an icon font. The icons on tabs and rows are FontAwesome's `ICON_FA_xxx`
+(macros in `jni/include/ImGui/My_font/gui_icon.h`, font data in `fontawesome-solid.h` in the same directory).
 
-最省事的做法是把 FontAwesome 用 `MergeMode` 合并进文字字体, 两个参数传同一个指针:
+The easiest way is to merge FontAwesome into the text font with `MergeMode` and pass the same pointer for both arguments:
 
 ```cpp
-ImFont* textFont = io.Fonts->AddFontFromFileTTF(中文字体路径, 32.0f /* 1.92 之前还要传汉字的字形范围 */);
+ImFont* textFont = io.Fonts->AddFontFromFileTTF(textFontPath, 32.0f /* before 1.92, also pass glyph ranges for any non-Latin text */);
 static const ImWchar faRange[] = { 0xE000, 0xF8FF, 0 };
 ImFontConfig ic; ic.MergeMode = true; ic.PixelSnapH = true;
 io.Fonts->AddFontFromMemoryCompressedTTF(font_awesome_solid_compressed_data,
                                          (int)font_awesome_solid_compressed_size, 32.0f, &ic, faRange);
 ```
 
-- 标签是中文时, 1.92 之前的 ImGui 必须在加载字体时给汉字的字形范围, 否则全是 `?`。1.92 起按需烘焙, 不用管。
-- 套件按像素字号画字。旧版 ImGui 的字体是按一个固定字号烘的, 烘得太小放大后会糊 (仓库的安卓演示烘的是 40 像素)。
-- 图标显示成方块 / 问号 = FontAwesome 没合并进来, 或者合并时字形范围没包含 `0xE000..0xF8FF`。
+- If labels are in Chinese (or another non-Latin script), ImGui before 1.92 needs the glyph ranges when the font is loaded, otherwise everything is `?`. From 1.92 on glyphs are baked on demand and this does not matter.
+- The kit draws text at pixel sizes. Older ImGui bakes a font at one fixed size; baked too small, it blurs when scaled up (the Android demo in this repo bakes at 40 px).
+- Icons showing as boxes / question marks = FontAwesome was not merged, or the merge's glyph range did not cover `0xE000..0xF8FF`.
 
-## 第三步: 初始化和每帧的顺序
+## Step 3: init and the per-frame order
 
 ```cpp
 #include "LiquidIsland/liquid_island.h"
 
-// 图形上下文 + ImGui 上下文 + 字体都就绪之后, 一次
+// Once, after the graphics context + the ImGui context + the fonts are ready
 li::Init(screenW, screenH, textFont, iconFont);                  // GLES
-li::Init(screenW, screenH, textFont, iconFont, d3d11Device);     // D3D11: 多传 ID3D11Device*
+li::Init(screenW, screenH, textFont, iconFont, d3d11Device);     // D3D11: also pass the ID3D11Device*
+li::SetLanguage(li::Lang::English);                              // the kit's own text; Chinese by default (see "Island text and control from code")
 
-// 每一帧
-li::NewFrame();                       // 必须在 ImGui::NewFrame() 之前
+// Every frame
+li::NewFrame();                       // must come before ImGui::NewFrame()
 ImGui::NewFrame();
 
 ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -70,83 +73,101 @@ ImGui::Begin("##ui", nullptr,
              ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
              ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBackground);
 
-static const li::TabDesc tabs[] = { { ICON_FA_HOUSE, "主页" }, { ICON_FA_GEAR, "设置" } };
-if (li::BeginIsland("main", tabs, 2)) {          // true = 面板内容可见
+static const li::TabDesc tabs[] = { { ICON_FA_HOUSE, "Home" }, { ICON_FA_GEAR, "Settings" } };
+if (li::BeginIsland("main", tabs, 2)) {          // true = the panel content is visible
     li::Layout L = li::ContentLayout();
     li::PageTitle(L, tabs[li::GetIsland().tab].title);
     switch (li::GetIsland().tab) {
-        case 0: /* 这一页的行 */ break;
+        case 0: /* this page's rows */ break;
         case 1: /* ... */ break;
     }
 }
-li::EndIsland();                                  // 不管 BeginIsland 返回什么都要调
+li::EndIsland();                                  // always call it, whatever BeginIsland returned
 
 ImGui::End();
 ImGui::PopStyleVar(2);
 ImGui::Render();
-// 然后是后端自己的 RenderDrawData
+// then the backend's own RenderDrawData
 
-// 窗口 / 屏幕尺寸变了
+// When the window / screen size changes
 li::SetScreen(newW, newH);
 
-// 退出, 图形上下文 / 设备还在的时候
+// On exit, while the graphics context / device is still alive
 li::Shutdown();
 ```
 
-`li::Init` 返回 false 不是错误: 表示玻璃用不了 (着色器编译失败 / 没有可用后端), 套件自动改成平面绘制, 后面的调用照常。
+`li::Init` returning false is not an error: it means the glass is unavailable (shader compilation failed / no usable backend). The kit switches to flat drawing on its own and every later call works as usual.
 
-## 写页面
+## Writing pages
 
-所有尺寸的单位是 pt: `1pt = 屏幕短边 / Config::designShortSide (默认 1264) 像素`, 是按手机稿定的。
+All sizes are in pt: `1pt = screen short side / Config::designShortSide (1264 by default) pixels`. The numbers come from a phone layout.
 
 ```cpp
 li::Layout L = li::ContentLayout();
-li::ToggleRow   ("box",  L.Row(92),  ICON_FA_EYE,     "方框", &showBox);
-li::SliderRow   ("lw",   L.Row(92),  ICON_FA_SLIDERS, "线宽", &lineWidth, 1.0f, 6.0f, "%.1f");
-static const char* opts[] = { "低", "中", "高" };
-li::SegmentedRow("q",    L.Row(132), ICON_FA_IMAGE,   "质量", opts, 3, &quality);      // 行高 132, 最多 8 项
-if (li::ValueRow("theme", L.Row(92), ICON_FA_PALETTE, "主题", li::PresetName(li::GetPreset())))
+li::ToggleRow   ("box",  L.Row(92),  ICON_FA_EYE,     "Box",        &showBox);
+li::SliderRow   ("lw",   L.Row(92),  ICON_FA_SLIDERS, "Line width", &lineWidth, 1.0f, 6.0f, "%.1f");
+static const char* opts[] = { "Low", "Medium", "High" };
+li::SegmentedRow("q",    L.Row(132), ICON_FA_IMAGE,   "Quality",    opts, 3, &quality);    // row height 132, 8 options at most
+if (li::ValueRow("theme", L.Row(92), ICON_FA_PALETTE, "Theme", li::PresetName(li::GetPreset())))
     li::ApplyPreset((li::Preset)(((int)li::GetPreset() + 1) % (int)li::Preset::Count_));
 ImRect c[2];
 L.Grid(2, 80, 12, c, 2);
-if (li::Button("ok", c[0], "确定")) { /* 松手且还在按钮上才触发 */ }
+if (li::Button("ok", c[0], "OK")) { /* fires on release, only if still on the button */ }
 ```
 
-- 常用行高: 开关 / 滑块 / 值行 92, 分段选择 132, 按钮 80, 状态卡片 150 (`L.Grid(2, 150, 12, cells, n)` + `li::Card`)。
-- 每个组件的 `id` 在同一页里要唯一。
-- **`Layout` 不裁剪也不滚动**: 一页放不下的行会画到面板外面, 而且照样能点。加行之前用 `L.Remaining()` 算一下, 放不下就分到另一个 Tab。
-- Tab 竖着排, 默认尺寸最多显示 6 个; 再多就调高 `expandedHeightPt` 或调小 `tabBarWidthRatio`。
-- 主题: `li::ApplyPreset(li::Preset::Glacier)` (默认) / `li::ApplyAccent(任意主色)` / 直接改 `li::GetTheme()` 里的项。`ApplyPreset` 会把大部分颜色重置, 自己改的项要放在它之后。
-- 尺寸和行为在 `li::GetConfig()` 里, 运行时改, 下一帧生效。只有 `enableGlass` 是 `Init` 时读的。
+- Usual row heights: toggle / slider / value row 92, segmented control 132, button 80, status card 150 (`L.Grid(2, 150, 12, cells, n)` + `li::Card`).
+- Each widget's `id` must be unique within a page.
+- **`Layout` neither clips nor scrolls**: rows that do not fit are drawn outside the panel and can still be clicked. Check `L.Remaining()` before adding rows, and move what does not fit to another tab.
+- Tabs are stacked vertically; the default size shows 6 at most. For more, raise `expandedHeightPt` or lower `tabBarWidthRatio`.
+- Themes: `li::ApplyPreset(li::Preset::Glacier)` (the default) / `li::ApplyAccent(anyAccentColour)` / change items in `li::GetTheme()` directly. `ApplyPreset` resets most colours, so put your own changes after it.
+- Sizes and behaviour are in `li::GetConfig()`; change them while running and they apply on the next frame. Only `enableGlass` is read at `Init`.
 
-## 各后端要注意的
+## Island text and control from code
+
+```cpp
+li::SetLanguage(li::Lang::English);              // language of the kit's own text (below); Chinese by default, switchable at any time
+li::SetTitle("My menu");                         // title of the expanded panel; built-in default "Liquid Island" / "液态灵动岛"
+li::SetCollapsedLabel("Tools", "Hide");          // text in the middle of the island: collapsed / expanded; built-in "Menu" / "Close" ("菜单" / "关闭")
+li::SetStatusDot(IM_COL32(52, 199, 89, 255));    // colour of the breathing dot on the left of the island
+li::SetIslandCounters(4, 20);                    // two counters on the island; first argument < 0 = off, the island goes back to normal
+li::SetOpen(true);  li::Toggle();  li::SetTab(1);       // open / close / switch pages from code (a hotkey, say)
+const li::IslandState& st = li::GetIsland();     // read-only: open / progress / tab / rect (panel) / island / content (content area)
+```
+
+- `SetTitle` / `SetCollapsedLabel` store the pointer and do not copy the string: pass string literals, or keep that memory alive.
+- **The kit's built-in text is Chinese unless you call `li::SetLanguage(li::Lang::English)`**. That covers "菜单" / "关闭" (Menu / Close) on the island, the default title "液态灵动岛" (Liquid Island) and the names `li::PresetName()` returns ("冰川" / "Glacier" ...). For any other language, set the title and the island text yourself with the two calls above and keep your own table of preset names indexed by `li::Preset`.
+- The kit only translates its own text. Your tab titles and row labels are yours: both demos keep two strings per label and pick one with a small `TR(zh, en)` helper (`windows/main.cpp`, `jni/src/Android_draw/draw_Gui.cpp`), started with `--lang zh|en`.
+- Latin text needs no extra font: it comes from whatever text font you pass to `li::Init`. The Windows example puts Segoe UI first and merges Microsoft YaHei behind it for Chinese characters when the UI is English.
+
+## Per-backend notes
 
 **Direct3D 11**
 
-- 玻璃折射的是同一帧里**先**画进当前渲染目标的东西: 先画自己的场景, 再 `ImGui_ImplDX11_RenderDrawData`。
-- 桌面上默认尺寸偏大 (按手机稿算的)。盖在大画面上时把 `designShortSide` 调大 (2528 时 1080p 下岛约 111×42), 并且 `panelBelowIsland = true` 让面板贴在岛下面、不占画面中央; `notchCenterYRatio` 控制岛离顶边多远 (示例用 0.06)。
-- 设备丢失重建: 旧设备还在时 `li::Shutdown()`, 新设备好了再 `li::Init(..., 新设备)`。
+- The glass refracts what was drawn into the current render target **earlier** in the same frame: draw your own scene first, then `ImGui_ImplDX11_RenderDrawData`.
+- The default sizes are large on a desktop (they come from a phone layout). Over a large picture, raise `designShortSide` (at 2528 the island is about 111×42 at 1080p) and set `panelBelowIsland = true` so the panel stays right under the island instead of in the middle; `notchCenterYRatio` sets how far the island is from the top edge (the example uses 0.06).
+- Device lost / recreated: `li::Shutdown()` while the old device is still alive, then `li::Init(..., newDevice)` once the new one is ready.
 
 **OpenGL ES 3 (Android)**
 
-- Surface / GL 上下文重建: 上下文还在就先 `li::Shutdown()`, 已经没了就用 `li::ShutdownLostContext()`; 新上下文好了再 `li::Init`。用过 `SetLabelFont` / `SetBackgroundImage` 的话也要重新调一次 (字体和纹理都跟着旧上下文没了)。主题、Config、当前 Tab、开合状态不受影响。
-- 透明悬浮窗里, 玻璃只能折射 ImGui 自己同一帧画在它身后的东西 (套件画的极光光斑), 折射不到别的 Surface 上的画面。面板"透"出底下的内容靠的是 `panelFallback.w` / `panelSurface.w` 留下的透明度。
-- 用仓库自带的触摸层 (`TouchHelperA`) 时, 主循环里 `Touch::PumpImGui()` 要在 `ImGui::NewFrame()` 之前。想让点菜单不点到底下: `li::EndIsland()` 之后把 `li::GetIsland().island` 和 `.rect` 交给 `Touch::SetUiRects`, 再 `Touch::SetPassThrough(false)`; 写法在 `draw_Gui.cpp` 末尾。用户有自己的输入层时不需要这两步。
+- Surface / GL context rebuilt: if the context is still alive call `li::Shutdown()` first; if it is already gone use `li::ShutdownLostContext()`; call `li::Init` once the new context is ready. If you used `SetLabelFont` / `SetBackgroundImage`, call them again (the font and the texture went away with the old context). Theme, Config, current tab and open / closed state are not affected.
+- In a transparent overlay the glass can only refract what ImGui itself drew behind it in the same frame (the aurora blobs the kit draws); it cannot refract a picture on another Surface. What shows through the panel comes from the transparency left by `panelFallback.w` / `panelSurface.w`.
+- With the repo's own touch layer (`TouchHelperA`), call `Touch::PumpImGui()` in the main loop before `ImGui::NewFrame()`. To keep taps on the menu from reaching what is underneath: after `li::EndIsland()`, give `li::GetIsland().island` and `.rect` to `Touch::SetUiRects`, then `Touch::SetPassThrough(false)`; see the end of `draw_Gui.cpp`. Neither step is needed when the user has their own input layer.
 
-## 出了问题先看这几处
+## Where to look first when something is wrong
 
-| 现象 | 多半是 |
+| Symptom | Most likely |
 |---|---|
-| 链接时一堆 `ytbl::` 重复定义 | 两份 ytbl 后端都加进工程了 |
-| 链接时 `ytbl::` 找不到 | 一份都没加, 或者加错了后端 |
-| 面板是平的, 没有折射 | `quality` 设成了 `Low`; 或者 `li::IsGlassAvailable()` 为 false: D3D11 没传设备指针 / 着色器编译失败 / `enableGlass` 关了 |
-| 图标是方块 | FontAwesome 没合并进字体 (见 "字体") |
-| 中文是 `?` | 旧版 ImGui 加载字体时没给汉字范围 |
-| 岛和面板大得离谱 / 小得看不清 | `designShortSide` 没按目标屏幕调 |
-| 跑几帧之后玻璃全没了, 主页写着 `已丢弃` | `li::NewFrame()` 没有每帧调 (它负责清空玻璃任务池) |
-| 最下面几行跑到面板外面 | 一页放多了, `Layout` 不滚动 |
-| 每帧都调了 `li::NewFrame()` 还是有玻璃没画出来 | 一帧里玻璃块超过任务池 (128, `ytbl::GetDroppedGlassJobs()` 不为 0): 少画几块, 或调大 ytbl 后端源文件里的 `kMaxGlassJobs` |
+| A pile of duplicate `ytbl::` definitions at link time | Both ytbl backends were added to the project |
+| Unresolved `ytbl::` symbols at link time | Neither was added, or the wrong backend was |
+| The panel is flat, no refraction | `quality` is set to `Low`; or `li::IsGlassAvailable()` is false: no device pointer passed on D3D11 / shader compilation failed / `enableGlass` is off |
+| Icons are boxes | FontAwesome was not merged into the font (see "fonts") |
+| Chinese text is `?` | Older ImGui, font loaded without the Chinese glyph ranges |
+| Chinese text (or `?`) on the island / in the title / as the theme name in an English UI | The kit's built-in text defaults to Chinese: call `li::SetLanguage(li::Lang::English)` (see "Island text and control from code") |
+| Island and panel absurdly large / too small to read | `designShortSide` was not adjusted for the target screen |
+| All glass disappears after a few frames, the demo's home page shows `dropped` (`已丢弃`) | `li::NewFrame()` is not called every frame (it empties the glass job pool) |
+| The last few rows end up outside the panel | Too much on one page; `Layout` does not scroll |
+| `li::NewFrame()` is called every frame and some glass is still missing | More glass in one frame than the job pool holds (128; `ytbl::GetDroppedGlassJobs()` is non-zero): draw fewer pieces, or raise `kMaxGlassJobs` in the ytbl backend source |
 
-## 做完之后
+## When you are done
 
-编译一遍, 并告诉用户哪些是跑过的、哪些只是编译通过。手感 (点按、拖动、开合) 只有上手才知道, 别替用户下结论。
+Build it, and tell the user which parts were actually run and which only compile. How it feels (taps, drags, open / close) can only be judged hands-on; do not draw that conclusion for the user.

@@ -1,5 +1,5 @@
 # GitHub 语言统计 (linguist) 用的标记, 不影响编译和检出。
-# 划分照 README "授权" 一节: 带进来的别人的库不计入语言统计。
+# 带进来的别人的库不计入语言统计。
 
 # 本工程的 .h 都是 C++ 头文件 (linguist 默认会把 .h 判成 C)
 *.h linguist-language=C++

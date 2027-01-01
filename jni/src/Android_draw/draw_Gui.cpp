@@ -10,6 +10,7 @@
 #ifdef __ANDROID__
 #include <dlfcn.h>
 #include <unistd.h>
+#include <sys/system_properties.h>
 #endif
 
 #include "My_font/zh_Font.h"
@@ -71,6 +72,7 @@ void parse_launch_args(int argc, char* argv[]) {
             g_launch.accentSet = true;
             ++i;
         }
+        else if (strcmp(a, "--lang") == 0 && v) { g_launch.lang = (strcasecmp(v, "zh") == 0) ? 0 : 1; ++i; }
         else if (strcmp(a, "--quality") == 0 && v) { g_launch.quality = atoi(v); ++i; }
         else if (strcmp(a, "--tab") == 0 && v)     { g_launch.tab = atoi(v); ++i; }
         else if (strcmp(a, "--fps") == 0 && v) {
@@ -78,6 +80,43 @@ void parse_launch_args(int argc, char* argv[]) {
             g_launch.fps = (f == 30 || f == 60 || f == 90 || f == 120) ? f : 0;
             ++i;
         }
+    }
+}
+
+// ═══════════════════════════════════════════════════
+//  界面语言 (中文 / 英文)
+// ═══════════════════════════════════════════════════
+// --lang zh|en 指定; 不写就跟手机系统的语言 (系统属性 persist.sys.locale, 没有再看 ro.product.locale):
+// 以 "zh" 开头、或者读不到 = 中文, 其余 = 英文. 演示自己的文字两种语言各写一份, 用 TR() 按当前语言取;
+// 套件自带的文字 (岛上的 "菜单" / "关闭"、标题、主题名) 由 li::SetLanguage 管
+static bool g_en = false;
+static const char* TR(const char* zh, const char* en) { return g_en ? en : zh; }
+
+static void ui_language_init() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    if (g_launch.lang >= 0) {
+        g_en = g_launch.lang == 1;
+    } else {
+#ifdef __ANDROID__
+        char loc[PROP_VALUE_MAX] = "";
+        if (__system_property_get("persist.sys.locale", loc) <= 0) __system_property_get("ro.product.locale", loc);
+        g_en = loc[0] != 0 && strncasecmp(loc, "zh", 2) != 0;
+#endif
+    }
+    if (g_en) {
+        // 第 5 个 Tab (ytbl_api::DrawAll 一行式演示) 里的文字
+        ytbl_api::buttonText       = "Glass button";   // 按钮宽 120dp, 再长就放不下
+        ytbl_api::dialogButtonText = "Open dialog";
+        ytbl_api::panelCaption     = "The glass panel refracts the stripes behind it";
+        ytbl_api::tabLabel0 = "Home";  ytbl_api::tabLabel1 = "Explore";
+        ytbl_api::tabLabel2 = "Inbox"; ytbl_api::tabLabel3 = "Me";
+        ytbl_api::dialogTitle   = "Liquid glass dialog";
+        ytbl_api::dialogMessage = "A modal liquid glass dialog:\nscrim + glass card + spring scale in / out.\n"
+                                  "Tap the scrim or \"Cancel\" to close; \"OK\" returns 2.";
+        ytbl_api::Dialog().cancelText = "Cancel";
+        ytbl_api::Dialog().okayText   = "OK";
     }
 }
 
@@ -167,8 +206,10 @@ void init_My_drawdata() {
     // --font both 时: 行和卡片的标签用系统字体的常规字重, 标题 / 数值 / 按钮仍用 OPPO Sans 粗体.
     // 其余情况全部文字是同一种字体, 不单设标签字体
     li::SetLabelFont(g_launch.fontMode == 2 ? ImGui::SystemFont : NULL);
-    li::SetTitle("液态灵动岛");
-    li::SetCollapsedLabel("菜单");
+    // 界面语言. 套件自带的文字 (岛上的 "菜单" / "关闭"、标题 "液态灵动岛"、主题名) 跟着它走;
+    // 想换成自己的: li::SetTitle("...") / li::SetCollapsedLabel("收起时", "展开时")
+    ui_language_init();
+    li::SetLanguage(g_en ? li::Lang::English : li::Lang::Chinese);
     // 面板背景水印, 仅 --logo 时启用 (Surface 重建后纹理会重新上传, 所以每次 init 都重设)
     if (g_launch.logo) {
         static TextureInfo logoTex{};
@@ -455,12 +496,12 @@ void Layout_tick_UI(bool* main_thread_flag) {
     // ═══════════════════════════════════════════
     //  液态灵动岛
     // ═══════════════════════════════════════════
-    static const li::TabDesc tabs[5] = {
-        { ICON_FA_HOUSE,      "主页" },
-        { ICON_FA_EYE,        "绘制" },
-        { ICON_FA_CROSSHAIRS, "自瞄" },
-        { ICON_FA_GEAR,       "设置" },
-        { ICON_FA_DROPLET,    "液态玻璃组件" },
+    const li::TabDesc tabs[5] = {
+        { ICON_FA_HOUSE,      TR("主页", "Home") },
+        { ICON_FA_EYE,        TR("绘制", "Draw") },
+        { ICON_FA_CROSSHAIRS, TR("自瞄", "Aim") },
+        { ICON_FA_GEAR,       TR("设置", "Settings") },
+        { ICON_FA_DROPLET,    TR("液态玻璃组件", "Liquid glass widgets") },
     };
     li::SetStatusDot(Demo.aimEnable ? li::GetTheme().green : li::GetTheme().accent);
     // 岛上计数演示: 左 己方剩余 (绿) / 右 敌方剩余 (红). 接入时换成真实数据即可
@@ -483,11 +524,12 @@ void Layout_tick_UI(bool* main_thread_flag) {
             else snprintf(memBuf, sizeof(memBuf), "--");
             struct CardDesc { const char* ico; const char* lbl; const char* val; ImU32 col; };
             const CardDesc cards[4] = {
-                { ICON_FA_GAMEPAD,      "游戏进程", "运行中",                         T.green  },
+                { ICON_FA_GAMEPAD,      TR("游戏进程", "Game process"), TR("运行中", "Running"),    T.green  },
                 // 触摸穿透的真实状态 (旧版这张卡显示的其实是 "防止录屏" 的变量, 名字对不上)
-                { ICON_FA_HAND_POINTER, "触摸穿透", Demo.touchPassThrough ? "开启" : "关闭", Demo.touchPassThrough ? T.orange : T.green },
-                { ICON_FA_GAUGE,        "帧率",     fpsBuf,                           T.accent },
-                { ICON_FA_MEMORY,       "内存",     memBuf,                           T.textSecondary },   // 手机整机: 已占用 / 总量
+                { ICON_FA_HAND_POINTER, TR("触摸穿透", "Touch pass-through"),
+                  Demo.touchPassThrough ? TR("开启", "On") : TR("关闭", "Off"), Demo.touchPassThrough ? T.orange : T.green },
+                { ICON_FA_GAUGE,        TR("帧率", "Frame rate"),       fpsBuf,                     T.accent },
+                { ICON_FA_MEMORY,       TR("内存", "Memory"),           memBuf,                     T.textSecondary },   // 手机整机: 已占用 / 总量
             };
             ImRect cells[4];
             L.Grid(2, 150.0f, 12.0f, cells, 4);
@@ -495,14 +537,14 @@ void Layout_tick_UI(bool* main_thread_flag) {
                 li::Card(cards[i].lbl, cells[i], cards[i].ico, cards[i].lbl, cards[i].val, cards[i].col);
 
             L.Space(6.0f);
-            char jobBuf[96];
-            int jobLen = snprintf(jobBuf, sizeof(jobBuf), "玻璃任务 %d / %d%s",
+            char jobBuf[128];
+            int jobLen = snprintf(jobBuf, sizeof(jobBuf), TR("玻璃任务 %d / %d%s", "Glass jobs %d / %d%s"),
                      ytbl::GetGlassJobCount(), ytbl::GetGlassJobCapacity(),
-                     ytbl::GetDroppedGlassJobs() > 0 ? "  (已丢弃: 玻璃块超过任务池)" : "");
+                     ytbl::GetDroppedGlassJobs() > 0 ? TR("  (已丢弃: 玻璃块超过任务池)", "  (dropped: more glass than the job pool)") : "");
             // 这个程序自己占了多少 (RSS): 上面的卡片现在是整机的数, 自己的放这里
             const int rssMb = process_rss_mb();
             if (rssMb >= 0 && jobLen > 0 && jobLen < (int)sizeof(jobBuf))
-                snprintf(jobBuf + jobLen, sizeof(jobBuf) - (size_t)jobLen, "  ·  本程序 %d MB", rssMb);
+                snprintf(jobBuf + jobLen, sizeof(jobBuf) - (size_t)jobLen, TR("  ·  本程序 %d MB", "  ·  this process %d MB"), rssMb);
             const ImRect info = L.Row(32.0f);
             li::Text(ImGui::GetWindowDrawList(), li::Pt(26.0f), ImVec2(info.Min.x + li::Pt(6.0f), info.Min.y),
                      li::WithAlpha(T.textMuted, li::GetIsland().contentAlpha), jobBuf);
@@ -510,49 +552,51 @@ void Layout_tick_UI(bool* main_thread_flag) {
 
         // ── Tab 1: 绘制 ──────────────────────
         else if (tab == 1) {
-            li::ToggleRow("box",   L.Row(92.0f), ICON_FA_VECTOR_SQUARE, "方框",    &Demo.espBox);
-            li::ToggleRow("bone",  L.Row(92.0f), ICON_FA_BONE,         "骨骼",     &Demo.espBone);
-            li::ToggleRow("hp",    L.Row(92.0f), ICON_FA_HEART_PULSE,  "血条",     &Demo.espHealth);
-            li::ToggleRow("dist",  L.Row(92.0f), ICON_FA_RULER_HORIZONTAL, "距离", &Demo.espDistance);
-            li::SliderRow("lw",    L.Row(92.0f), ICON_FA_PEN,          "线宽",     &Demo.espLineWidth, 1.0f, 6.0f, "%.1f");
+            li::ToggleRow("box",   L.Row(92.0f), ICON_FA_VECTOR_SQUARE, TR("方框", "Box"),          &Demo.espBox);
+            li::ToggleRow("bone",  L.Row(92.0f), ICON_FA_BONE,         TR("骨骼", "Skeleton"),      &Demo.espBone);
+            li::ToggleRow("hp",    L.Row(92.0f), ICON_FA_HEART_PULSE,  TR("血条", "Health bar"),    &Demo.espHealth);
+            li::ToggleRow("dist",  L.Row(92.0f), ICON_FA_RULER_HORIZONTAL, TR("距离", "Distance"),  &Demo.espDistance);
+            li::SliderRow("lw",    L.Row(92.0f), ICON_FA_PEN,          TR("线宽", "Line width"),    &Demo.espLineWidth, 1.0f, 6.0f, "%.1f");
         }
 
         // ── Tab 2: 自瞄 ──────────────────────
         else if (tab == 2) {
-            li::ToggleRow("aim",   L.Row(92.0f), ICON_FA_CROSSHAIRS,   "启用自瞄", &Demo.aimEnable);
-            li::ToggleRow("vis",   L.Row(92.0f), ICON_FA_EYE,          "仅可见",   &Demo.aimVisibleOnly);
+            li::ToggleRow("aim",   L.Row(92.0f), ICON_FA_CROSSHAIRS,   TR("启用自瞄", "Enable aim"),  &Demo.aimEnable);
+            li::ToggleRow("vis",   L.Row(92.0f), ICON_FA_EYE,          TR("仅可见", "Visible only"),  &Demo.aimVisibleOnly);
             li::SliderRow("fov",   L.Row(92.0f), ICON_FA_CIRCLE_DOT,   "FOV",      &Demo.aimFov, 10.0f, 360.0f, "%.0f");
-            li::SliderRow("smooth",L.Row(92.0f), ICON_FA_BEZIER_CURVE, "平滑",     &Demo.aimSmooth, 0.0f, 100.0f, "%.0f");
+            li::SliderRow("smooth",L.Row(92.0f), ICON_FA_BEZIER_CURVE, TR("平滑", "Smoothing"),       &Demo.aimSmooth, 0.0f, 100.0f, "%.0f");
         }
 
         // ── Tab 3: 设置 ──────────────────────
         else if (tab == 3) {
             // 防止录屏: 翻转后需要重建 Surface (框架原有逻辑)
-            if (li::ToggleRow("perm", L.Row(92.0f), ICON_FA_VIDEO_SLASH, "防止录屏", &permeate_record))
+            if (li::ToggleRow("perm", L.Row(92.0f), ICON_FA_VIDEO_SLASH, TR("防止录屏", "Hide from screen recording"), &permeate_record))
                 permeate_record_ini = true;
             // 触摸穿透: 关 (默认) = 点菜单的手指只给菜单, 不会同时点到底下的游戏; 开 = 所有触摸照旧全部转发
-            li::ToggleRow("pass", L.Row(92.0f), ICON_FA_HAND_POINTER, "触摸穿透", &Demo.touchPassThrough);
-            li::ToggleRow("safe", L.Row(92.0f), ICON_FA_SHIELD_HALVED, "安全模式", &Demo.safeMode);
+            li::ToggleRow("pass", L.Row(92.0f), ICON_FA_HAND_POINTER, TR("触摸穿透", "Touch pass-through"), &Demo.touchPassThrough);
+            li::ToggleRow("safe", L.Row(92.0f), ICON_FA_SHIELD_HALVED, TR("安全模式", "Safe mode"), &Demo.safeMode);
 
             // 下面三行是 "值行": 点一下换下一档, 右边显示当前值. 和上面的开关隔开一点 (组内 12, 组间 24)
             L.Space(12.0f);
             // 主题预设 (冰川 / 紫 / 蓝 / 绿 / 红 / 橙 / 黑白 / 白透明玻璃); 也可以 li::ApplyAccent(任意颜色) 自动推导整套
-            if (li::ValueRow("theme", L.Row(92.0f), ICON_FA_PALETTE, "主题", li::PresetName(li::GetPreset())))
+            if (li::ValueRow("theme", L.Row(92.0f), ICON_FA_PALETTE, TR("主题", "Theme"), li::PresetName(li::GetPreset())))
                 li::ApplyPreset((li::Preset)(((int)li::GetPreset() + 1) % (int)li::Preset::Count_));
             // 质量档位
             {
-                static const char* qualityNames[3] = { "高 · 全部捕获", "中 · 卡片不捕获", "低 · 全部不捕获" };
+                const char* qualityNames[3] = { TR("高 · 全部捕获", "High · all capture"),
+                                                TR("中 · 卡片不捕获", "Medium · cards don't capture"),
+                                                TR("低 · 全部不捕获", "Low · nothing captures") };
                 li::Quality& q = li::GetConfig().quality;
-                if (li::ValueRow("quality", L.Row(92.0f), ICON_FA_LAYER_GROUP, "玻璃质量", qualityNames[(int)q % 3]))
+                if (li::ValueRow("quality", L.Row(92.0f), ICON_FA_LAYER_GROUP, TR("玻璃质量", "Glass quality"), qualityNames[(int)q % 3]))
                     q = (li::Quality)(((int)q + 1) % 3);
             }
             // 帧率上限: 分段选择, 点一档或者按住横着拖 (跟随屏幕 / 30 / 60 / 90 / 120).
             // 标签后面跟着实测帧率, 一眼能看出上限有没有生效
             {
                 static const int caps[5] = { 0, 30, 60, 90, 120 };
-                static const char* capNames[5] = { "跟随", "30", "60", "90", "120" };
+                const char* capNames[5] = { TR("跟随", "Auto"), "30", "60", "90", "120" };
                 char fpsLabel[64];
-                snprintf(fpsLabel, sizeof(fpsLabel), "帧率上限  ·  实测 %.0f", Demo.fpsSmooth);
+                snprintf(fpsLabel, sizeof(fpsLabel), TR("帧率上限  ·  实测 %.0f", "Frame rate cap  ·  measured %.0f"), Demo.fpsSmooth);
                 int k = 0;
                 for (int i = 0; i < 5; ++i) if (caps[i] == Demo.fpsCap) k = i;
                 if (li::SegmentedRow("fpscap", L.Row(132.0f), ICON_FA_GAUGE, fpsLabel, capNames, 5, &k)) {
@@ -570,17 +614,17 @@ void Layout_tick_UI(bool* main_thread_flag) {
                 const double now = ImGui::GetTime();
                 ImRect c[3];
                 L.Grid(3, 80.0f, 12.0f, c, 3);
-                if (li::Button("reload", c[0], (noteFor == 0 && now < noteUntil) ? noteText : "刷新", T.accent)) {
-                    noteText = config_load() ? "已读回" : "没有存档";
+                if (li::Button("reload", c[0], (noteFor == 0 && now < noteUntil) ? noteText : TR("刷新", "Reload"), T.accent)) {
+                    noteText = config_load() ? TR("已读回", "Loaded") : TR("没有存档", "Nothing saved");
                     noteFor = 0;
                     noteUntil = now + 1.5;
                 }
-                if (li::Button("save", c[1], (noteFor == 1 && now < noteUntil) ? noteText : "保存", T.green)) {
-                    noteText = config_save() ? "已保存" : "保存失败";
+                if (li::Button("save", c[1], (noteFor == 1 && now < noteUntil) ? noteText : TR("保存", "Save"), T.green)) {
+                    noteText = config_save() ? TR("已保存", "Saved") : TR("保存失败", "Save failed");
                     noteFor = 1;
                     noteUntil = now + 1.5;
                 }
-                if (li::Button("exit", c[2], "退出", T.red)) {
+                if (li::Button("exit", c[2], TR("退出", "Exit"), T.red)) {
                     *main_thread_flag = false;
                 }
             }

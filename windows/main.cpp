@@ -9,8 +9,9 @@
 //   [5] 窗口尺寸变了: li::SetScreen(); 退出: li::Shutdown() 在设备释放之前
 //
 // 启动参数:
+//   --lang zh|en           界面语言. 不写 = 跟系统: 系统界面是中文就中文, 否则英文; 设置页里也能切
 //   --tour                 自动演示 (开合 / 换页 / 换主题), 12 秒一轮循环
-//   --dump-frames N        不显示窗口, 固定 60 帧步长跑 N 帧, 每 2 帧把画面 (RGBA 原始数据)
+//   --dump-frames N       不显示窗口, 固定 60 帧步长跑 N 帧, 每 2 帧把画面 (RGBA 原始数据)
 //                          写到标准输出; README 里的预览图就是这样录的:
 //                          LiquidIslandDemo.exe --tour --dump-frames 720 | ffmpeg -f rawvideo
 //                            -pix_fmt rgba -s 1280x800 -r 30 -i - preview.mp4
@@ -113,7 +114,11 @@ static struct {
     int   segment = 1;
     bool  tour = false;
     bool  quit = false;
+    bool  en = false;          // 界面语言: false 中文, true 英文 (--lang, 设置页的 "语言" 一行)
 } Demo;
+
+// 演示自己的文字: 两种语言各写一份, 按当前语言取
+static const char* TR(const char* zh, const char* en) { return Demo.en ? en : zh; }
 
 // 玻璃身后的画面. 玻璃折射 / 模糊的是同一帧里先画进渲染目标的内容, 所以背后得有东西才看得出效果;
 // 接到游戏或工具里时, 背后就是你自己的画面.
@@ -181,10 +186,10 @@ static void DrawUI(float sw, float sh) {
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
                  ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBackground);
 
-    static const li::TabDesc tabs[3] = {
-        { ICON_FA_HOUSE,   "主页" },
-        { ICON_FA_SLIDERS, "组件" },
-        { ICON_FA_GEAR,    "设置" },
+    const li::TabDesc tabs[3] = {
+        { ICON_FA_HOUSE,   TR("主页", "Home") },
+        { ICON_FA_SLIDERS, TR("组件", "Widgets") },
+        { ICON_FA_GEAR,    TR("设置", "Settings") },
     };
     li::SetStatusDot(Demo.toggleA ? li::GetTheme().green : li::GetTheme().accent);
 
@@ -198,58 +203,65 @@ static void DrawUI(float sw, float sh) {
             char fps[32], res[32];
             snprintf(fps, sizeof(fps), "%.0f fps", ImGui::GetIO().Framerate);
             snprintf(res, sizeof(res), "%.0f x %.0f", sw, sh);
-            struct CardDesc { const char* ico; const char* lbl; const char* val; ImU32 col; };
+            struct CardDesc { const char* id; const char* ico; const char* lbl; const char* val; ImU32 col; };
             const CardDesc cards[4] = {
-                { ICON_FA_GAUGE,     "帧率",   fps,                                  T.accent },
-                { ICON_FA_DISPLAY,   "窗口",   res,                                  T.textSecondary },
-                { ICON_FA_MICROCHIP, "后端",   "Direct3D 11",                        T.green },
-                { ICON_FA_PALETTE,   "主题",   li::PresetName(li::GetPreset()),      T.accentSoft },
+                { "fps",     ICON_FA_GAUGE,     TR("帧率", "Frame rate"), fps,                             T.accent },
+                { "window",  ICON_FA_DISPLAY,   TR("窗口", "Window"),     res,                             T.textSecondary },
+                { "backend", ICON_FA_MICROCHIP, TR("后端", "Backend"),    "Direct3D 11",                   T.green },
+                { "theme",   ICON_FA_PALETTE,   TR("主题", "Theme"),      li::PresetName(li::GetPreset()), T.accentSoft },
             };
             ImRect cells[4];
             L.Grid(2, 150.0f, 12.0f, cells, 4);
             for (int i = 0; i < 4; ++i)
-                li::Card(cards[i].lbl, cells[i], cards[i].ico, cards[i].lbl, cards[i].val, cards[i].col);
+                li::Card(cards[i].id, cells[i], cards[i].ico, cards[i].lbl, cards[i].val, cards[i].col);
 
             L.Space(6.0f);
-            char info[96];
-            snprintf(info, sizeof(info), "玻璃任务 %d / %d  ·  点上面的岛收起 / 展开",
+            char info[128];
+            snprintf(info, sizeof(info), TR("玻璃任务 %d / %d  ·  点上面的岛收起 / 展开",
+                                            "Glass jobs %d / %d  ·  click the island above to close / open"),
                      ytbl::GetGlassJobCount(), ytbl::GetGlassJobCapacity());
             const ImRect row = L.Row(32.0f);
             li::Text(ImGui::GetWindowDrawList(), li::Pt(26.0f), ImVec2(row.Min.x + li::Pt(6.0f), row.Min.y),
                      li::WithAlpha(T.textMuted, li::GetIsland().contentAlpha), info);
         }
         else if (tab == 1) {
-            li::ToggleRow("a", L.Row(92.0f), ICON_FA_BOLT,        "开关",       &Demo.toggleA);
-            li::ToggleRow("b", L.Row(92.0f), ICON_FA_VOLUME_HIGH, "另一个开关", &Demo.toggleB);
-            li::SliderRow("s1", L.Row(92.0f), ICON_FA_ARROWS_UP_DOWN,     "滑块",   &Demo.sliderA, 0.0f, 100.0f, "%.0f");
-            li::SliderRow("s2", L.Row(92.0f), ICON_FA_CIRCLE_HALF_STROKE, "透明度", &Demo.sliderB, 0.0f, 1.0f, "%.2f");
-            static const char* opts[4] = { "一", "二", "三", "四" };
-            li::SegmentedRow("seg", L.Row(132.0f), ICON_FA_EYE, "分段选择 (点或者拖)", opts, 4, &Demo.segment);
+            li::ToggleRow("a", L.Row(92.0f), ICON_FA_BOLT,        TR("开关", "Toggle"),               &Demo.toggleA);
+            li::ToggleRow("b", L.Row(92.0f), ICON_FA_VOLUME_HIGH, TR("另一个开关", "Another toggle"), &Demo.toggleB);
+            li::SliderRow("s1", L.Row(92.0f), ICON_FA_ARROWS_UP_DOWN,     TR("滑块", "Slider"),    &Demo.sliderA, 0.0f, 100.0f, "%.0f");
+            li::SliderRow("s2", L.Row(92.0f), ICON_FA_CIRCLE_HALF_STROKE, TR("透明度", "Opacity"), &Demo.sliderB, 0.0f, 1.0f, "%.2f");
+            const char* opts[4] = { TR("一", "One"), TR("二", "Two"), TR("三", "Three"), TR("四", "Four") };
+            li::SegmentedRow("seg", L.Row(132.0f), ICON_FA_EYE, TR("分段选择 (点或者拖)", "Segmented control (tap or drag)"), opts, 4, &Demo.segment);
             L.Space(6.0f);
             ImRect c[2];
             L.Grid(2, 80.0f, 12.0f, c, 2);
-            if (li::Button("reset", c[0], "恢复默认", T.accent)) {
+            if (li::Button("reset", c[0], TR("恢复默认", "Reset"), T.accent)) {
                 Demo.toggleA = true; Demo.toggleB = false; Demo.sliderA = 42.0f; Demo.sliderB = 0.6f; Demo.segment = 1;
             }
-            li::Button("noop", c[1], "按钮", T.green);
+            li::Button("noop", c[1], TR("按钮", "Button"), T.green);
         }
         else {
             // 主题预设: 点一下换下一个. 也可以 li::ApplyAccent(任意颜色) 自动推导整套
-            if (li::ValueRow("theme", L.Row(92.0f), ICON_FA_PALETTE, "主题", li::PresetName(li::GetPreset())))
+            if (li::ValueRow("theme", L.Row(92.0f), ICON_FA_PALETTE, TR("主题", "Theme"), li::PresetName(li::GetPreset())))
                 li::ApplyPreset((li::Preset)(((int)li::GetPreset() + 1) % (int)li::Preset::Count_));
-            static const char* qualityNames[3] = { "高", "中", "低" };
+            // 语言: 点一下换. li::SetLanguage 管套件自带的文字 (岛上的 "菜单" / "关闭"、标题、主题名), 演示自己的文字走 TR()
+            if (li::ValueRow("lang", L.Row(92.0f), ICON_FA_GLOBE, TR("语言", "Language"), Demo.en ? "English" : "中文")) {
+                Demo.en = !Demo.en;
+                li::SetLanguage(Demo.en ? li::Lang::English : li::Lang::Chinese);
+            }
+            const char* qualityNames[3] = { TR("高", "High"), TR("中", "Medium"), TR("低", "Low") };
             int q = (int)li::GetConfig().quality;
-            if (li::SegmentedRow("quality", L.Row(132.0f), ICON_FA_IMAGE, "玻璃质量 (高 = 全部折射, 低 = 平面)", qualityNames, 3, &q))
+            if (li::SegmentedRow("quality", L.Row(132.0f), ICON_FA_IMAGE,
+                                 TR("玻璃质量 (高 = 全部折射, 低 = 平面)", "Glass quality (High = full refraction, Low = flat)"), qualityNames, 3, &q))
                 li::GetConfig().quality = (li::Quality)q;
-            if (li::ToggleRow("below", L.Row(92.0f), ICON_FA_ARROWS_UP_DOWN, "面板贴在岛下面", &li::GetConfig().panelBelowIsland))
+            if (li::ToggleRow("below", L.Row(92.0f), ICON_FA_ARROWS_UP_DOWN, TR("面板贴在岛下面", "Panel under the island"), &li::GetConfig().panelBelowIsland))
                 li::SetScreen(sw, sh);   // 版式参数改了: 重新算一遍
-            if (li::ToggleRow("outside", L.Row(92.0f), ICON_FA_EYE, "点面板外面收起", &Demo.closeOutside))
+            if (li::ToggleRow("outside", L.Row(92.0f), ICON_FA_EYE, TR("点面板外面收起", "Tap outside to close"), &Demo.closeOutside))
                 li::GetConfig().closeOnTapOutside = Demo.closeOutside;
             L.Space(12.0f);
             ImRect c[2];
             L.Grid(2, 80.0f, 12.0f, c, 2);
-            if (li::Button("tour", c[0], Demo.tour ? "停止自动演示" : "自动演示", T.accent)) Demo.tour = !Demo.tour;
-            if (li::Button("exit", c[1], "退出", T.red)) Demo.quit = true;
+            if (li::Button("tour", c[0], Demo.tour ? TR("停止自动演示", "Stop the tour") : TR("自动演示", "Tour"), T.accent)) Demo.tour = !Demo.tour;
+            if (li::Button("exit", c[1], TR("退出", "Exit"), T.red)) Demo.quit = true;
         }
     }
     li::EndIsland();
@@ -287,9 +299,11 @@ static void DumpFrame(int w, int h) {
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     int dumpFrames = 0;
+    Demo.en = PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_CHINESE;   // 默认跟系统的界面语言, --lang 可以改
     for (int i = 1; i < __argc; ++i) {   // wWinMain 下只有宽字符的 __wargv, __argv 是空的
         if (!wcscmp(__wargv[i], L"--tour")) Demo.tour = true;
         else if (!wcscmp(__wargv[i], L"--dump-frames") && i + 1 < __argc) dumpFrames = _wtoi(__wargv[++i]);
+        else if (!wcscmp(__wargv[i], L"--lang") && i + 1 < __argc) Demo.en = _wcsicmp(__wargv[++i], L"zh") != 0;
     }
     const bool dumping = dumpFrames > 0;
     if (dumping) _setmode(_fileno(stdout), _O_BINARY);
@@ -306,7 +320,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     if (!CreateDeviceD3D(hwnd)) {
         CleanupDeviceD3D();
         UnregisterClassW(wc.lpszClassName, hInst);
-        MessageBoxW(nullptr, L"Direct3D 11 设备创建失败", L"LiquidIsland", MB_ICONERROR);
+        MessageBoxW(nullptr, Demo.en ? L"Failed to create the Direct3D 11 device" : L"Direct3D 11 设备创建失败",
+                    L"LiquidIsland", MB_ICONERROR);
         return 1;
     }
     if (!dumping) { ShowWindow(hwnd, SW_SHOWDEFAULT); UpdateWindow(hwnd); }
@@ -321,12 +336,24 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     // [1] 字体. 标签用常规字重, 标题 / 数值 / 按钮用粗体; 图标合并进粗体 (只取私用区, 不碰汉字).
     //     ImGui 1.92 起字形按需烘焙, 不用给字形范围; 更早的版本要自己传 GetGlyphRangesChineseFull() 之类
-    ImFont* labelFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 16.0f);
-    if (!labelFont) labelFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\simhei.ttf", 16.0f);
+    //     中文界面用微软雅黑. 英文界面把 Segoe UI 排在前面 (拉丁字母和数字用它), 雅黑合并在后面兜底汉字:
+    //     几个字体合并成一个时, 同一个字谁先加谁说了算
+    ImFontConfig merge;
+    merge.MergeMode = true;
+    ImFont* labelFont = Demo.en ? io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 16.0f) : nullptr;
+    const ImFontConfig* labelCjk = labelFont ? &merge : nullptr;   // 前面已经有 Segoe UI: 雅黑合并进去; 没有: 雅黑自己当字体
+    ImFont* yahei = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 16.0f, labelCjk);
+    if (!yahei) yahei = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\simhei.ttf", 16.0f, labelCjk);
+    if (!labelFont) labelFont = yahei;
     if (!labelFont) labelFont = io.Fonts->AddFontDefault();
-    ImFont* textFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyhbd.ttc", 32.0f);
-    if (!textFont) textFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 32.0f);
-    if (!textFont) textFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\simhei.ttf", 32.0f);
+
+    ImFont* textFont = Demo.en ? io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 32.0f) : nullptr;   // Segoe UI Semibold
+    if (Demo.en && !textFont) textFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 32.0f);   // 没有就用 Bold
+    const ImFontConfig* textCjk = textFont ? &merge : nullptr;
+    ImFont* yaheiBold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyhbd.ttc", 32.0f, textCjk);
+    if (!yaheiBold) yaheiBold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msyh.ttc", 32.0f, textCjk);
+    if (!yaheiBold) yaheiBold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\simhei.ttf", 32.0f, textCjk);
+    if (!textFont) textFont = yaheiBold;
     if (!textFont) textFont = labelFont;
     {
         static const ImWchar faRange[] = { 0xE000, 0xF8FF, 0 };
@@ -346,8 +373,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     cfg.notchCenterYRatio = 0.06f;   // 岛离窗口顶边的距离 (手机上这个数对的是挖孔)
     li::Init(sw, sh, textFont, textFont, g_pd3dDevice);
     li::SetLabelFont(labelFont);
-    li::SetTitle("液态灵动岛");
-    li::SetCollapsedLabel("菜单");
+    // 套件自带的文字 (岛上的 "菜单" / "关闭"、标题 "液态灵动岛"、主题名) 跟着这个语言走;
+    // 想换成自己的: li::SetTitle("...") / li::SetCollapsedLabel("收起时", "展开时")
+    li::SetLanguage(Demo.en ? li::Lang::English : li::Lang::Chinese);
     if (!Demo.tour) li::SetOpen(true);
 
     double tourTime = 0.0;
